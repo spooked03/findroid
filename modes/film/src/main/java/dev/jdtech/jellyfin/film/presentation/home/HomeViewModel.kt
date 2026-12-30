@@ -18,11 +18,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import timber.log.Timber
 
 @HiltViewModel
@@ -36,6 +43,8 @@ constructor(
     private val _state = MutableStateFlow(HomeState())
     val state = _state.asStateFlow()
 
+    private val loadTrigger = Channel<Unit>(Channel.CONFLATED)
+
     private val uuidSuggestions = UUID.fromString("31e47044-9b79-4bb0-99d0-0e477ed65420")
     private val uuidContinueWatching =
         UUID(4937169328197226115, -4704919157662094443) // 44845958-8326-4e83-beb4-c4f42e9eeb95
@@ -45,27 +54,34 @@ constructor(
     private val uiTextContinueWatching = UiText.StringResource(FilmR.string.continue_watching)
     private val uiTextNextUp = UiText.StringResource(FilmR.string.next_up)
 
+    init {
+        viewModelScope.launch(Dispatchers.Default) {
+            loadTrigger.receiveAsFlow().collectLatest { performLoadData() }
+        }
+    }
+
     fun loadData() {
         Timber.i("Loading data")
-        viewModelScope.launch(Dispatchers.Default) {
-            _state.update { it.copy(isLoading = true, error = null) }
-            try {
-                appPreferences.getValue(appPreferences.currentServer)?.let { serverId ->
-                    loadServerName(serverId)
-                }
+        loadTrigger.trySend(Unit)
+    }
 
-                coroutineScope {
-                    launch { loadSection { loadSuggestions() } }
-                    launch { loadSection { loadResumeItems() } }
-                    launch { loadSection { loadNextUpItems() } }
-                    launch { loadSection { loadViews() } }
-                }
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                _state.update { it.copy(error = e) }
+    private suspend fun performLoadData() {
+        _state.update { it.copy(isLoading = true, error = null) }
+        try {
+            coroutineScope {
+                launch { loadSection { loadServerName() } }
+                launch { loadSection { loadSuggestions() } }
+                launch { loadSection { loadResumeItems() } }
+                launch { loadSection { loadNextUpItems() } }
+                launch { loadSection { loadViews() } }
             }
-            _state.update { it.copy(isLoading = false) }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Timber.e(e)
+            _state.update { it.copy(error = e) }
         }
+        currentCoroutineContext().ensureActive()
+        _state.update { it.copy(isLoading = false) }
     }
 
     private suspend fun <T> loadSection(load: suspend () -> T): T? =
@@ -73,11 +89,13 @@ constructor(
             load()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            Timber.e(e)
             _state.update { it.copy(error = it.error ?: e) }
             null
         }
 
-    private suspend fun loadServerName(serverId: String) {
+    private suspend fun loadServerName() {
+        val serverId = appPreferences.getValue(appPreferences.currentServer) ?: return
         val server = database.getServer(serverId)
         if (server != null) {
             _state.update { it.copy(server = server) }
@@ -145,29 +163,41 @@ constructor(
 
     private suspend fun loadViews() {
         Timber.i("Loading views")
-        val items =
-            if (appPreferences.getValue(appPreferences.homeLatest)) {
-                repository
-                    .getUserViews()
-                    .filter { view ->
-                        CollectionType.fromString(view.collectionType?.serialName) in
-                            CollectionType.supported
-                    }
-                    .let {
-                        coroutineScope {
-                            it.map { v ->
-                                    async { loadSection { v to repository.getLatestMedia(v.id) } }
-                                }
-                                .awaitAll()
+        if (!appPreferences.getValue(appPreferences.homeLatest)) {
+            _state.update { it.copy(views = emptyList()) }
+            return
+        }
+
+        val views =
+            repository.getUserViews().filter { view ->
+                CollectionType.fromString(view.collectionType?.serialName) in
+                    CollectionType.supported
+            }
+        if (views.isEmpty()) {
+            _state.update { it.copy(views = emptyList()) }
+            return
+        }
+
+        val semaphore = Semaphore(MAX_CONCURRENT_VIEW_REQUESTS)
+        val results = coroutineScope {
+            views
+                .map { view ->
+                    async {
+                        semaphore.withPermit {
+                            loadSection { view to repository.getLatestMedia(view.id) }
                         }
                     }
-                    .filterNotNull()
-                    .filter { (_, latest) -> latest.isNotEmpty() }
-                    .map { (view, latest) -> view.toView(latest) }
-                    .map { HomeItem.ViewItem(it) }
-            } else {
-                emptyList()
-            }
+                }
+                .awaitAll()
+        }
+
+        if (results.all { it == null }) return
+
+        val items = results.mapNotNull { result ->
+            val (view, latest) = result ?: return@mapNotNull null
+            if (latest.isEmpty()) return@mapNotNull null
+            HomeItem.ViewItem(view.toView(latest))
+        }
 
         _state.update { it.copy(views = items) }
     }
@@ -179,5 +209,9 @@ constructor(
             }
             else -> Unit
         }
+    }
+
+    private companion object {
+        const val MAX_CONCURRENT_VIEW_REQUESTS = 6
     }
 }
