@@ -1,0 +1,135 @@
+name: Build Staging
+
+on:
+  push:
+    branches:
+      - feat/auto-player-backend
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  assemble-staging:
+    name: Assemble Staging
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Check signing secrets
+        id: check_secrets
+        env:
+          STAGING_KEYSTORE_BASE64: ${{ secrets.STAGING_KEYSTORE_BASE64 }}
+          STAGING_KEYSTORE_PASSWORD: ${{ secrets.STAGING_KEYSTORE_PASSWORD }}
+          STAGING_KEY_ALIAS: ${{ secrets.STAGING_KEY_ALIAS }}
+          STAGING_KEY_PASSWORD: ${{ secrets.STAGING_KEY_PASSWORD }}
+        run: |
+          if [ -n "$STAGING_KEYSTORE_BASE64" ] && [ -n "$STAGING_KEYSTORE_PASSWORD" ] && [ -n "$STAGING_KEY_ALIAS" ] && [ -n "$STAGING_KEY_PASSWORD" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Staging signing secrets are not configured; skipping signed staging APK build."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/checkout@v7
+
+      - name: Set up JDK
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/setup-java@v6
+        with:
+          java-version: 17
+          distribution: temurin
+
+      - name: Setup Gradle
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Decode staging keystore
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          STAGING_KEYSTORE_BASE64: ${{ secrets.STAGING_KEYSTORE_BASE64 }}
+        run: |
+          printf '%s' "$STAGING_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$RUNNER_TEMP/staging.jks"
+          chmod 600 "$RUNNER_TEMP/staging.jks"
+
+      - name: Build signed staging APKs with Gradle
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          STAGING_KEYSTORE_PASSWORD: ${{ secrets.STAGING_KEYSTORE_PASSWORD }}
+          STAGING_KEY_ALIAS: ${{ secrets.STAGING_KEY_ALIAS }}
+          STAGING_KEY_PASSWORD: ${{ secrets.STAGING_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleStaging \
+            -Pandroid.injected.signing.store.file="$RUNNER_TEMP/staging.jks" \
+            -Pandroid.injected.signing.store.password="$STAGING_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$STAGING_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$STAGING_KEY_PASSWORD"
+
+      - name: Clean up staging keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/staging.jks"
+
+      - name: Upload artifact phone-libre-arm64-v8a-staging.apk
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: phone-libre-arm64-v8a-staging.apk
+          path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-arm64-v8a-staging.apk
+          if-no-files-found: error
+
+      - name: Upload artifact phone-libre-armeabi-v7a-staging.apk
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: phone-libre-armeabi-v7a-staging.apk
+          path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-armeabi-v7a-staging.apk
+          if-no-files-found: error
+
+      - name: Upload artifact phone-libre-x86_64-staging.apk
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: phone-libre-x86_64-staging.apk
+          path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-x86_64-staging.apk
+          if-no-files-found: error
+
+      - name: Upload artifact phone-libre-x86-staging.apk
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: phone-libre-x86-staging.apk
+          path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-x86-staging.apk
+          if-no-files-found: error
+
+      - name: Upload artifact tv-libre-arm64-v8a-staging.apk
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tv-libre-arm64-v8a-staging.apk
+          path: ./app/tv/build/outputs/apk/libre/staging/tv-libre-arm64-v8a-staging.apk
+          if-no-files-found: error
+
+      - name: Upload artifact tv-libre-armeabi-v7a-staging.apk
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tv-libre-armeabi-v7a-staging.apk
+          path: ./app/tv/build/outputs/apk/libre/staging/tv-libre-armeabi-v7a-staging.apk
+          if-no-files-found: error
+
+      - name: Upload artifact tv-libre-x86_64-staging.apk
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tv-libre-x86_64-staging.apk
+          path: ./app/tv/build/outputs/apk/libre/staging/tv-libre-x86_64-staging.apk
+          if-no-files-found: error
+
+      - name: Upload artifact tv-libre-x86-staging.apk
+        if: steps.check_secrets.outputs.configured == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: tv-libre-x86-staging.apk
+          path: ./app/tv/build/outputs/apk/libre/staging/tv-libre-x86-staging.apk
+          if-no-files-found: error
