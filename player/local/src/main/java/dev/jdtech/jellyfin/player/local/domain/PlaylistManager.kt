@@ -11,6 +11,8 @@ import dev.jdtech.jellyfin.models.FindroidSources
 import dev.jdtech.jellyfin.player.core.domain.models.ExternalSubtitle
 import dev.jdtech.jellyfin.player.core.domain.models.PlayerChapter
 import dev.jdtech.jellyfin.player.core.domain.models.PlayerItem
+import dev.jdtech.jellyfin.player.core.domain.models.PlayerStream
+import dev.jdtech.jellyfin.player.core.domain.models.PlayerStreamType
 import dev.jdtech.jellyfin.player.core.domain.models.TrickplayInfo
 import dev.jdtech.jellyfin.repository.JellyfinRepository
 import java.util.UUID
@@ -237,15 +239,50 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                 }
                 .map { mediaStream ->
                     ExternalSubtitle(
-                        mediaStream.title,
-                        mediaStream.language,
-                        mediaStream.path!!.toUri(),
-                        when (mediaStream.codec) {
-                            "subrip" -> MimeTypes.APPLICATION_SUBRIP
-                            "webvtt" -> MimeTypes.APPLICATION_SUBRIP
-                            "ass" -> MimeTypes.TEXT_SSA
-                            else -> MimeTypes.TEXT_UNKNOWN
-                        },
+                        title = mediaStream.title,
+                        language = mediaStream.language,
+                        uri = mediaStream.path!!.toUri(),
+                        mimeType =
+                            when (mediaStream.codec) {
+                                "subrip" -> MimeTypes.APPLICATION_SUBRIP
+                                "webvtt" -> MimeTypes.APPLICATION_SUBRIP
+                                "ass" -> MimeTypes.TEXT_SSA
+                                else -> MimeTypes.TEXT_UNKNOWN
+                            },
+                        streamIndex = mediaStream.index,
+                        codec = mediaStream.codec,
+                    )
+                }
+        val audioStreams =
+            mediaSource.mediaStreams
+                .filter { it.type == MediaStreamType.AUDIO }
+                .map { mediaStream ->
+                    PlayerStream(
+                        index = mediaStream.index,
+                        type = PlayerStreamType.AUDIO,
+                        title = mediaStream.title,
+                        displayTitle = mediaStream.displayTitle,
+                        language = mediaStream.language,
+                        codec = mediaStream.codec,
+                        isExternal = mediaStream.isExternal,
+                        isDefault = mediaStream.isDefault,
+                        isForced = mediaStream.isForced,
+                    )
+                }
+        val subtitleStreams =
+            mediaSource.mediaStreams
+                .filter { it.type == MediaStreamType.SUBTITLE }
+                .map { mediaStream ->
+                    PlayerStream(
+                        index = mediaStream.index,
+                        type = PlayerStreamType.SUBTITLE,
+                        title = mediaStream.title,
+                        displayTitle = mediaStream.displayTitle,
+                        language = mediaStream.language,
+                        codec = mediaStream.codec,
+                        isExternal = mediaStream.isExternal,
+                        isDefault = mediaStream.isDefault,
+                        isForced = mediaStream.isForced,
                     )
                 }
         val trickplayInfo =
@@ -274,6 +311,7 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
         return PlayerItem(
             name = name,
             itemId = id,
+            seriesId = if (this is FindroidEpisode) seriesId else null,
             mediaSourceId = mediaSource.id,
             mediaSourceUri = mediaSource.path,
             playbackPosition = playbackPosition,
@@ -286,6 +324,11 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
             videoWidth = videoStream?.width,
             videoHeight = videoStream?.height,
             isHdr = isHdr,
+            defaultAudioStreamIndex = mediaSource.defaultAudioStreamIndex,
+            defaultSubtitleStreamIndex = mediaSource.defaultSubtitleStreamIndex,
+            hasServerDefaults = mediaSource.type == FindroidSourceType.REMOTE,
+            audioStreams = audioStreams,
+            subtitleStreams = subtitleStreams,
         )
     }
 

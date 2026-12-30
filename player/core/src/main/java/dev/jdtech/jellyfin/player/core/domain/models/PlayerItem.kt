@@ -8,6 +8,7 @@ import kotlinx.parcelize.Parcelize
 data class PlayerItem(
     val name: String,
     val itemId: UUID,
+    val seriesId: UUID? = null,
     val mediaSourceId: String,
     val playbackPosition: Long,
     val mediaSourceUri: String = "",
@@ -20,4 +21,9 @@ data class PlayerItem(
     val videoWidth: Int? = null,
     val videoHeight: Int? = null,
     val isHdr: Boolean = false,
+    val defaultAudioStreamIndex: Int? = null,
+    val defaultSubtitleStreamIndex: Int? = null,
+    val hasServerDefaults: Boolean = false,
+    val audioStreams: List<PlayerStream> = emptyList(),
+    val subtitleStreams: List<PlayerStream> = emptyList(),
 ) : Parcelable

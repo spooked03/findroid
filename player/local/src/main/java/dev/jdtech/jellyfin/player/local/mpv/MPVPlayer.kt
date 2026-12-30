@@ -35,6 +35,7 @@ import androidx.media3.common.util.ListenerSet
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.Util
 import dev.jdtech.jellyfin.player.local.BuildConfig
+import dev.jdtech.jellyfin.player.local.domain.TrackSelectionResolver
 import dev.jdtech.mpv.MPVLib
 import dev.jdtech.mpv.MPVLib.MpvEvent
 import dev.jdtech.mpv.MPVLib.MpvFormat
@@ -395,6 +396,7 @@ private constructor(
     private var initialIndex: Int = 0
     private var initialSeekTo: Long = 0L
     private var oldMediaItem: MediaItem? = null
+    private val appliedTrackValues = mutableMapOf<MPVTrackType, String>()
 
     // mpv events
     override fun eventProperty(property: String) {
@@ -406,7 +408,9 @@ private constructor(
             if (released) return@post
             when (property) {
                 "track-list" -> {
-                    val newTracks = getTracks(value)
+                    val subtitleConfigurations =
+                        currentMediaItem?.localConfiguration?.subtitleConfigurations.orEmpty()
+                    val newTracks = getTracks(value, subtitleConfigurations)
                     currentTracks = newTracks
                     listeners.sendEvent(EVENT_TRACKS_CHANGED) { listener ->
                         listener.onTracksChanged(currentTracks)
@@ -1104,8 +1108,8 @@ private constructor(
                         /* command= */ "sub-add",
                         /* url= */ "${subtitle.uri}",
                         /* flags= */ "auto",
-                        /* title= */ "${subtitle.label}",
-                        /* lang= */ "${subtitle.language}",
+                        /* title= */ subtitle.label.orEmpty(),
+                        /* lang= */ subtitle.language.orEmpty(),
                     ),
                 )
             }
@@ -1172,6 +1176,7 @@ private constructor(
             AudioManagerCompat.abandonAudioFocusRequest(audioManager, audioFocusRequest)
         }
         resetInternalState()
+        appliedTrackValues.clear()
         // Remove the surface callbacks and detach synchronously before destroying mpv so another
         // backend (e.g. ExoPlayer) can safely bind to the same SurfaceView.
         currentSurfaceView?.holder?.removeCallback(surfaceHolder)
@@ -1199,23 +1204,37 @@ private constructor(
 
         // Disabled track types
         val disabledTrackTypes =
-            parameters.disabledTrackTypes.map { MPVTrackType.fromMedia3TrackType(it) }
+            parameters.disabledTrackTypes
+                .mapNotNull { MPVTrackType.fromMedia3TrackTypeOrNull(it) }
+                .toSet()
+
+        val desiredValues =
+            mutableMapOf(
+                MPVTrackType.VIDEO to "auto",
+                MPVTrackType.AUDIO to "auto",
+                MPVTrackType.SUBTITLE to "auto",
+            )
 
         // Overrides
-        val notOverriddenTypes =
-            mutableSetOf(MPVTrackType.VIDEO, MPVTrackType.AUDIO, MPVTrackType.SUBTITLE)
-        for ((key) in parameters.overrides) {
-            val trackType = MPVTrackType.fromMedia3TrackType(key.type)
-            notOverriddenTypes.remove(trackType)
-            val id = key.getFormat(0).id ?: continue
-
-            selectTrack(trackType, id)
+        for ((trackGroup) in parameters.overrides) {
+            val trackType = MPVTrackType.fromMedia3TrackTypeOrNull(trackGroup.type) ?: continue
+            if (trackType in disabledTrackTypes) continue
+            val id = trackGroup.getFormat(0).id ?: continue
+            desiredValues[trackType] = id
         }
-        for (notOverriddenType in notOverriddenTypes) {
-            if (notOverriddenType in disabledTrackTypes) {
-                selectTrack(notOverriddenType, "no")
-            } else {
-                selectTrack(notOverriddenType, "auto")
+
+        for (disabledType in disabledTrackTypes) {
+            desiredValues[disabledType] = "no"
+        }
+
+        for ((trackType, desiredValue) in desiredValues) {
+            val previousValue = appliedTrackValues[trackType]
+            if (previousValue == null && desiredValue == "auto") {
+                continue
+            }
+            if (previousValue != desiredValue) {
+                appliedTrackValues[trackType] = desiredValue
+                selectTrack(trackType, desiredValue)
             }
         }
     }
@@ -1703,19 +1722,28 @@ private constructor(
             }
         }
 
-        private fun createTracksGroupfromMpvJson(json: JSONObject): Tracks.Group {
-            val trackType = MPVTrackType.entries.first { it.type == json.optString("type") }
+        private fun createTracksGroupfromMpvJson(
+            json: JSONObject,
+            subtitleConfigurations: List<MediaItem.SubtitleConfiguration>,
+            externalSubtitleOrdinal: Int,
+        ): Tracks.Group? {
+            val trackType =
+                MPVTrackType.entries.firstOrNull { it.type == json.optString("type") }
+                    ?: return null
+            val trackId = json.optInt("id")
+            val isExternal = json.optBoolean("external")
+            val selectionFlags =
+                (if (json.optBoolean("default")) C.SELECTION_FLAG_DEFAULT else 0) or
+                    (if (json.optBoolean("forced")) C.SELECTION_FLAG_FORCED else 0)
 
             // Base format shared between video, audio and subtitles
             val baseFormat =
                 Format.Builder()
-                    .setId(json.optInt("id"))
-                    .setLabel(json.optNullableString("title"))
-                    .setLanguage(json.optNullableString("lang"))
-                    .setSelectionFlags(
-                        if (json.optBoolean("default")) C.SELECTION_FLAG_DEFAULT else 0,
-                    )
-                    .setCodecs(json.optNullableString("codec"))
+                    .setId(trackId)
+                    .setLabel(json.optNullableString("title")?.takeIf { it.isNotBlank() })
+                    .setLanguage(json.optNullableString("lang")?.takeIf { it.isNotBlank() })
+                    .setSelectionFlags(selectionFlags)
+                    .setCodecs(json.optNullableString("codec")?.takeIf { it.isNotBlank() })
                     .build()
 
             // Video, audio and subtitle specific values
@@ -1750,7 +1778,22 @@ private constructor(
                     }
                 }
 
-            val trackGroup = TrackGroup(format)
+            val trackGroupId =
+                if (trackType == MPVTrackType.SUBTITLE && isExternal) {
+                    val externalFilename = json.optNullableString("external-filename")
+                    val matchedSubtitle =
+                        subtitleConfigurations.firstOrNull { config ->
+                            externalFilename != null &&
+                                (config.uri.toString() == externalFilename ||
+                                    config.uri.path == externalFilename)
+                        } ?: subtitleConfigurations.getOrNull(externalSubtitleOrdinal)
+                    matchedSubtitle?.id
+                        ?: "${TrackSelectionResolver.EXTERNAL_SUBTITLE_MPV_PREFIX}$trackId"
+                } else {
+                    "mpv:${trackType.type}:$trackId"
+                }
+
+            val trackGroup = TrackGroup(trackGroupId, format)
 
             return Tracks.Group(
                 trackGroup,
@@ -1760,15 +1803,32 @@ private constructor(
             )
         }
 
-        private fun getTracks(trackList: String): Tracks {
+        private fun getTracks(
+            trackList: String,
+            subtitleConfigurations: List<MediaItem.SubtitleConfiguration>,
+        ): Tracks {
             var tracks = Tracks.EMPTY
             val trackGroups = mutableListOf<Tracks.Group>()
             try {
                 val currentTrackList = JSONArray(trackList)
+                var externalSubtitleOrdinal = 0
                 for (index in 0 until currentTrackList.length()) {
+                    val trackJson = currentTrackList.getJSONObject(index)
+                    val isExternalSub =
+                        trackJson.optString("type") == MPVTrackType.SUBTITLE.type &&
+                            trackJson.optBoolean("external")
                     val tracksGroup =
-                        createTracksGroupfromMpvJson(currentTrackList.getJSONObject(index))
-                    trackGroups.add(tracksGroup)
+                        createTracksGroupfromMpvJson(
+                            json = trackJson,
+                            subtitleConfigurations = subtitleConfigurations,
+                            externalSubtitleOrdinal = externalSubtitleOrdinal,
+                        )
+                    if (isExternalSub) {
+                        externalSubtitleOrdinal++
+                    }
+                    if (tracksGroup != null) {
+                        trackGroups.add(tracksGroup)
+                    }
                 }
                 if (trackGroups.isNotEmpty()) {
                     tracks = Tracks(trackGroups)

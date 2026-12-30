@@ -5,9 +5,11 @@ import android.os.Parcelable
 import kotlinx.parcelize.Parcelize
 
 @Parcelize
-class ExternalSubtitle(
+data class ExternalSubtitle(
     val title: String,
     val language: String,
     val uri: Uri,
     val mimeType: String,
+    val streamIndex: Int? = null,
+    val codec: String? = null,
 ) : Parcelable
