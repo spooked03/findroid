@@ -75,8 +75,9 @@ constructor(
                 launch { loadSection { loadNextUpItems() } }
                 launch { loadSection { loadViews() } }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
             Timber.e(e)
             _state.update { it.copy(error = e) }
         }
@@ -87,8 +88,9 @@ constructor(
     private suspend fun <T> loadSection(load: suspend () -> T): T? =
         try {
             load()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            if (e is CancellationException) throw e
             Timber.e(e)
             _state.update { it.copy(error = it.error ?: e) }
             null

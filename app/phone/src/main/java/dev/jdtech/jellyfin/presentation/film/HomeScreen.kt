@@ -45,6 +45,7 @@ import dev.jdtech.jellyfin.presentation.film.components.HomeView
 import dev.jdtech.jellyfin.presentation.film.components.ServerSelectionBottomSheet
 import dev.jdtech.jellyfin.presentation.theme.FindroidTheme
 import dev.jdtech.jellyfin.presentation.theme.spacings
+import dev.jdtech.jellyfin.presentation.utils.LocalOfflineMode
 import dev.jdtech.jellyfin.presentation.utils.rememberSafePadding
 import kotlinx.coroutines.launch
 
@@ -55,11 +56,13 @@ fun HomeScreen(
     onSettingsClick: () -> Unit,
     onManageServers: () -> Unit,
     onItemClick: (item: FindroidItem) -> Unit,
+    onRetryOnline: () -> Boolean = { false },
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val isOfflineMode = LocalOfflineMode.current
 
-    LaunchedEffect(true) { viewModel.loadData() }
+    LaunchedEffect(isOfflineMode) { viewModel.loadData() }
 
     HomeScreenLayout(
         state = state,
@@ -72,7 +75,9 @@ fun HomeScreen(
                 is HomeAction.OnManageServers -> onManageServers()
                 else -> Unit
             }
-            viewModel.onAction(action)
+            if (action !is HomeAction.OnRetryClick || !onRetryOnline()) {
+                viewModel.onAction(action)
+            }
         },
     )
 }
