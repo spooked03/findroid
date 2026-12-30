@@ -265,8 +265,7 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                 }
                 else -> null
             }
-        val videoStream =
-            mediaSource.mediaStreams.firstOrNull { it.type == MediaStreamType.VIDEO }
+        val videoStream = mediaSource.mediaStreams.firstOrNull { it.type == MediaStreamType.VIDEO }
         val isHdr =
             (videoStream?.videoRangeType != null &&
                 videoStream.videoRangeType != VideoRangeType.UNKNOWN &&
