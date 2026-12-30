@@ -1,10 +1,10 @@
 package dev.jdtech.jellyfin.player.local.mpv
 
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import timber.log.Timber
 
 /**
@@ -20,6 +20,8 @@ internal class MpvCallQueue(name: String = "mpv-calls") {
         Thread(runnable, name).apply { isDaemon = true }
     }
 
+    private val submitLock = Any()
+
     @Volatile private var closed = false
 
     /**
@@ -27,6 +29,8 @@ internal class MpvCallQueue(name: String = "mpv-calls") {
      * saw). Further waits return at once then, so a stuck mpv costs the main thread one timeout,
      * not one per call.
      */
+    private val stuckLock = Any()
+
     @Volatile private var stuck = false
 
     /**
@@ -36,38 +40,74 @@ internal class MpvCallQueue(name: String = "mpv-calls") {
     fun post(label: String, block: () -> Unit) {
         if (closed) return
         Timber.v(label)
-        try {
-            executor.execute { runLogged(block) }
-        } catch (_: RejectedExecutionException) {
-            // close() raced this call: mpv is gone.
+        synchronized(submitLock) {
+            if (closed) return
+            try {
+                executor.execute {
+                    try {
+                        runLogged(label, block)
+                    } finally {
+                        if (stuck) {
+                            synchronized(stuckLock) { stuck = false }
+                        }
+                    }
+                }
+            } catch (_: RejectedExecutionException) {
+                // close() raced this call: mpv is gone.
+            }
         }
     }
 
     /**
      * Logs [label], runs [block] on the mpv thread and waits up to [timeoutMs] for its result. Null
-     * when it takes longer (the call still runs when mpv gets to it), when it fails or after
-     * [close].
+     * when it takes longer, when it fails or after [close]. When [skipIfStuck] is true, returns
+     * immediately if mpv is already stuck and skips executing [block] if the wait times out before
+     * it starts.
      */
-    fun <T> read(label: String, timeoutMs: Long = READ_TIMEOUT_MS, block: () -> T?): T? {
-        if (closed) return null
+    fun <T> read(
+        label: String,
+        timeoutMs: Long = READ_TIMEOUT_MS,
+        skipIfStuck: Boolean = true,
+        block: () -> T?,
+    ): T? {
+        if (closed || (skipIfStuck && stuck)) return null
         Timber.v(label)
-        // Still queued while stuck: the call keeps its place in the order, and when it is done it
-        // clears [stuck] again.
-        val wasStuck = stuck
-        val future =
+        val task = ReadTask(label, skipIfTimedOut = skipIfStuck, block = block)
+        synchronized(submitLock) {
+            if (closed || (skipIfStuck && stuck)) return null
             try {
-                executor.submit<T?> { runLogged(block) }
+                executor.execute(task)
             } catch (_: RejectedExecutionException) {
                 return null
             }
+        }
         return try {
-            future.get(if (wasStuck) 0L else timeoutMs, TimeUnit.MILLISECONDS)
-        } catch (_: TimeoutException) {
-            if (!wasStuck) Timber.w("$label did not answer within $timeoutMs ms")
-            stuck = true
-            null
-        } catch (e: Exception) {
-            Timber.w(e, "$label failed")
+            if (task.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                task.result
+            } else {
+                var shouldWarn = false
+                val value =
+                    synchronized(stuckLock) {
+                        if (task.finished) {
+                            task.result
+                        } else {
+                            task.timedOut = true
+                            if (!stuck) {
+                                stuck = true
+                                shouldWarn = true
+                            }
+                            null
+                        }
+                    }
+                if (shouldWarn) {
+                    Timber.w("$label did not answer within $timeoutMs ms")
+                }
+                value
+            }
+        } catch (e: InterruptedException) {
+            task.timedOut = true
+            Thread.currentThread().interrupt()
+            Timber.w(e, "$label interrupted")
             null
         }
     }
@@ -77,7 +117,7 @@ internal class MpvCallQueue(name: String = "mpv-calls") {
      * done in time; if not, it still runs when mpv gets to it.
      */
     fun runBounded(timeoutMs: Long, block: () -> Unit): Boolean =
-        read("drain", timeoutMs) {
+        read("drain", timeoutMs, skipIfStuck = false) {
             block()
             true
         } == true
@@ -88,24 +128,50 @@ internal class MpvCallQueue(name: String = "mpv-calls") {
      */
     fun close(last: () -> Unit) {
         if (closed) return
-        closed = true
-        try {
-            executor.execute { runLogged(last) }
-        } catch (_: RejectedExecutionException) {
-            // Already shut down.
+        synchronized(submitLock) {
+            if (closed) return
+            closed = true
+            try {
+                executor.execute { runLogged("close", last) }
+            } catch (_: RejectedExecutionException) {
+                // Already shut down.
+            }
+            executor.shutdown()
         }
-        executor.shutdown()
     }
 
-    private fun <T> runLogged(block: () -> T?): T? =
+    private fun <T> runLogged(label: String, block: () -> T?): T? =
         try {
             block()
         } catch (e: Exception) {
-            Timber.w(e, "mpv call failed")
+            Timber.w(e, "mpv call failed: $label")
             null
-        } finally {
-            stuck = false
         }
+
+    private inner class ReadTask<T>(
+        private val label: String,
+        private val skipIfTimedOut: Boolean,
+        private val block: () -> T?,
+    ) : CountDownLatch(1), Runnable {
+        @Volatile var timedOut = false
+        var finished = false
+        var result: T? = null
+            private set
+
+        override fun run() {
+            try {
+                if (!skipIfTimedOut || !timedOut) {
+                    result = runLogged(label, block)
+                }
+            } finally {
+                synchronized(stuckLock) {
+                    finished = true
+                    if (stuck) stuck = false
+                }
+                countDown()
+            }
+        }
+    }
 
     companion object {
         /** How long the main thread waits for a property. */
