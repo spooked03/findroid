@@ -7,13 +7,14 @@ import androidx.work.WorkerParameters
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dev.jdtech.jellyfin.api.JellyfinApi
+import dev.jdtech.jellyfin.connectivity.isNetworkUnreachable
 import dev.jdtech.jellyfin.database.ServerDatabaseDao
-import dev.jdtech.jellyfin.models.FindroidItem
+import dev.jdtech.jellyfin.models.FindroidUserDataDto
 import dev.jdtech.jellyfin.models.User
-import dev.jdtech.jellyfin.models.toFindroidEpisode
-import dev.jdtech.jellyfin.models.toFindroidMovie
 import dev.jdtech.jellyfin.settings.domain.AppPreferences
+import kotlinx.coroutines.CancellationException
 import org.jellyfin.sdk.model.api.UpdateUserItemDataDto
+import timber.log.Timber
 
 @HiltWorker
 class SyncWorker
@@ -26,6 +27,16 @@ constructor(
 ) : CoroutineWorker(context, workerParams) {
 
     override suspend fun doWork(): Result {
+        if (appPreferences.getValue(appPreferences.offlineMode)) {
+            return Result.success()
+        }
+
+        val pendingUserData = database.getAllUserDataToBeSynced()
+        if (pendingUserData.isEmpty()) {
+            return Result.success()
+        }
+
+        val pendingByUser = pendingUserData.groupBy { it.userId }
         val jellyfinApi =
             JellyfinApi(
                 androidContext = context.applicationContext,
@@ -45,21 +56,21 @@ constructor(
                     it.id == server.currentServerAddressId
                 } ?: continue
             for (user in serverWithAddressesAndUsers.users) {
+                val userPending = pendingByUser[user.id] ?: continue
+                if (user.accessToken == null) continue
                 jellyfinApi.apply {
                     api.update(baseUrl = serverAddress.address, accessToken = user.accessToken)
                     userId = user.id
                 }
-                val movies =
-                    database.getMoviesByServerId(server.id).map {
-                        it.toFindroidMovie(database, user.id)
-                    }
-                val episodes =
-                    database.getEpisodesByServerId(server.id).map {
-                        it.toFindroidEpisode(database, user.id)
-                    }
 
-                if (!syncUserData(jellyfinApi, user, movies)) allSynced = false
-                if (!syncUserData(jellyfinApi, user, episodes)) allSynced = false
+                when (syncUserData(jellyfinApi, user, userPending)) {
+                    SyncOutcome.Success -> Unit
+                    SyncOutcome.PartialFailure -> allSynced = false
+                    SyncOutcome.ServerUnreachable -> {
+                        allSynced = false
+                        break
+                    }
+                }
             }
         }
 
@@ -73,15 +84,13 @@ constructor(
     private suspend fun syncUserData(
         jellyfinApi: JellyfinApi,
         user: User,
-        items: List<FindroidItem>,
-    ): Boolean {
+        items: List<FindroidUserDataDto>,
+    ): SyncOutcome {
         var allSynced = true
-        for (item in items) {
-            val userData = database.getUserDataToBeSynced(user.id, item.id) ?: continue
-
+        for (userData in items) {
             try {
                 jellyfinApi.userDataApi.updateItemUserData(
-                    itemId = item.id,
+                    itemId = userData.itemId,
                     userId = user.id,
                     data =
                         UpdateUserItemDataDto(
@@ -91,12 +100,30 @@ constructor(
                         ),
                 )
 
-                database.setUserDataToBeSynced(user.id, item.id, false)
-            } catch (_: Exception) {
+                database.clearUserDataToBeSyncedIfUnchanged(
+                    userId = user.id,
+                    itemId = userData.itemId,
+                    played = userData.played,
+                    favorite = userData.favorite,
+                    playbackPositionTicks = userData.playbackPositionTicks,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Failed to sync user data for item %s", userData.itemId)
+                if (e.isNetworkUnreachable()) {
+                    return SyncOutcome.ServerUnreachable
+                }
                 allSynced = false
             }
         }
-        return allSynced
+        return if (allSynced) SyncOutcome.Success else SyncOutcome.PartialFailure
+    }
+
+    private enum class SyncOutcome {
+        Success,
+        PartialFailure,
+        ServerUnreachable,
     }
 
     companion object {

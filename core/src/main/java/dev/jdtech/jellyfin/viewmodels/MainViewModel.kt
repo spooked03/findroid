@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 
 @HiltViewModel
@@ -91,10 +92,19 @@ constructor(
                     }
                 }
 
+            var previousManualOffline: Boolean? = null
+            val manualOfflineFlow =
+                appPreferences.observe(appPreferences.offlineMode).onEach { offlineMode ->
+                    if (previousManualOffline == true && !offlineMode) {
+                        connectivityMonitor.retryOnline()
+                    }
+                    previousManualOffline = offlineMode
+                }
+
             combine(
                     setupFlags,
                     appPreferences.observe(appPreferences.dynamicColors),
-                    appPreferences.observe(appPreferences.offlineMode),
+                    manualOfflineFlow,
                     connectivityMonitor.state,
                 ) { flags, dynamicColors, offlineMode, connectivityState ->
                     MainState(

@@ -58,7 +58,11 @@ fun MediaScreen(
     val searchState by searchViewModel.state.collectAsStateWithLifecycle()
     val isOfflineMode = LocalOfflineMode.current
 
-    LaunchedEffect(isOfflineMode) { viewModel.loadData() }
+    LaunchedEffect(isOfflineMode) {
+        if (!isOfflineMode) {
+            viewModel.loadData()
+        }
+    }
 
     MediaScreenLayout(
         state = state,

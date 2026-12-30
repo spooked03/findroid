@@ -232,9 +232,10 @@ private fun MainNavigation(
         }
     }
 
-    // Media tab is hidden while offline: return to Home if offline mode activates while on Media.
-    LaunchedEffect(isOfflineMode) {
-        if (isOfflineMode && topLevelRoute == MediaRoute) {
+    // Media tab is hidden while offline: return to Home if offline mode activates on the Media tab
+    // root (or when navigating back to it).
+    LaunchedEffect(isOfflineMode, topLevelRoute, atTabRoot) {
+        if (isOfflineMode && topLevelRoute == MediaRoute && atTabRoot) {
             navigator.navigate(HomeRoute)
         }
     }

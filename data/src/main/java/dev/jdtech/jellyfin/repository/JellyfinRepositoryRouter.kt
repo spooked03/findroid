@@ -29,7 +29,7 @@ class JellyfinRepositoryRouter(
     private val isManuallyOffline: () -> Boolean,
 ) : JellyfinRepository {
     private fun repository(): JellyfinRepository =
-        if (isManuallyOffline() || connectivityMonitor.state.value != ConnectivityState.Online) {
+        if (connectivityMonitor.state.value != ConnectivityState.Online || isManuallyOffline()) {
             offlineRepository
         } else {
             onlineRepository

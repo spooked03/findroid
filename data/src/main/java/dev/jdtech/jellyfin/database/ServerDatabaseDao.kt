@@ -231,10 +231,24 @@ interface ServerDatabaseDao {
     @Query("SELECT * FROM userdata WHERE userId = :userId AND itemId = :itemId AND toBeSynced = 1")
     suspend fun getUserDataToBeSynced(userId: UUID, itemId: UUID): FindroidUserDataDto?
 
+    @Query("SELECT * FROM userdata WHERE toBeSynced = 1")
+    suspend fun getAllUserDataToBeSynced(): List<FindroidUserDataDto>
+
     @Query(
         "UPDATE userdata SET toBeSynced = :toBeSynced WHERE itemId = :itemId AND userId = :userId",
     )
     suspend fun setUserDataToBeSynced(userId: UUID, itemId: UUID, toBeSynced: Boolean)
+
+    @Query(
+        "UPDATE userdata SET toBeSynced = 0 WHERE itemId = :itemId AND userId = :userId AND played = :played AND favorite = :favorite AND playbackPositionTicks = :playbackPositionTicks",
+    )
+    suspend fun clearUserDataToBeSyncedIfUnchanged(
+        userId: UUID,
+        itemId: UUID,
+        played: Boolean,
+        favorite: Boolean,
+        playbackPositionTicks: Long,
+    )
 
     @Query("SELECT * FROM movies WHERE serverId = :serverId AND name LIKE '%' || :name || '%'")
     suspend fun searchMovies(serverId: String, name: String): List<FindroidMovieDto>

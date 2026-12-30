@@ -64,7 +64,9 @@ class BaseApplication : Application(), Configuration.Provider, SingletonImageLoa
 
         val workManager = WorkManager.getInstance(applicationContext)
 
-        scheduleUserDataSync(applicationContext)
+        if (!appPreferences.getValue(appPreferences.offlineMode)) {
+            scheduleUserDataSync(applicationContext)
+        }
 
         if (!appPreferences.getValue(appPreferences.mpvMigrated)) {
             scheduleMpvCleanup(workManager)

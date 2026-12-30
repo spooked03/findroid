@@ -6,6 +6,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import dev.jdtech.jellyfin.api.JellyfinApi
 import dev.jdtech.jellyfin.connectivity.ConnectivityMonitor
+import dev.jdtech.jellyfin.connectivity.isNetworkUnreachable
 import dev.jdtech.jellyfin.database.ServerDatabaseDao
 import dev.jdtech.jellyfin.models.FindroidCollection
 import dev.jdtech.jellyfin.models.FindroidEpisode
@@ -29,13 +30,11 @@ import dev.jdtech.jellyfin.models.toFindroidShow
 import dev.jdtech.jellyfin.models.toFindroidSource
 import dev.jdtech.jellyfin.settings.domain.AppPreferences
 import java.io.File
-import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
-import org.jellyfin.sdk.api.client.exception.TimeoutException
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.DeviceOptionsDto
@@ -68,26 +67,32 @@ class JellyfinRepositoryImpl(
 ) : JellyfinRepository {
     private suspend fun <T> apiCall(block: suspend () -> T): T =
         withContext(Dispatchers.IO) {
+            val attemptEpoch = connectivityMonitor.currentEpoch()
             try {
                 val result = block()
-                connectivityMonitor.markOnline()
+                connectivityMonitor.markOnline(attemptEpoch)
                 result
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (e.isNetworkUnreachable()) {
-                    connectivityMonitor.markServerUnreachable()
+                    connectivityMonitor.markServerUnreachable(attemptEpoch)
                 }
                 throw e
             }
         }
 
-    private fun Throwable.isNetworkUnreachable(): Boolean {
-        var current: Throwable? = this
-        while (current != null) {
-            if (current is TimeoutException || current is IOException) return true
-            current = current.cause
+    private suspend fun syncApiCall(itemId: UUID, block: suspend () -> Unit) {
+        val attemptEpoch = connectivityMonitor.currentEpoch()
+        try {
+            block()
+            connectivityMonitor.markOnline(attemptEpoch)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (e.isNetworkUnreachable()) {
+                connectivityMonitor.markServerUnreachable(attemptEpoch)
+            }
+            database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
         }
-        return false
     }
 
     override suspend fun getPublicSystemInfo(): PublicSystemInfo = apiCall {
@@ -473,7 +478,7 @@ class JellyfinRepositoryImpl(
                     database.setPlayed(jellyfinApi.userId!!, itemId, false)
                 }
             }
-            try {
+            syncApiCall(itemId) {
                 jellyfinApi.sessionApi.reportPlaybackStopped(
                     PlaybackStopInfo(
                         itemId = itemId,
@@ -481,8 +486,6 @@ class JellyfinRepositoryImpl(
                         failed = false,
                     ),
                 )
-            } catch (_: Exception) {
-                database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
             }
         }
     }
@@ -495,7 +498,7 @@ class JellyfinRepositoryImpl(
         Timber.d("Posting progress of $itemId, position: $positionTicks")
         withContext(Dispatchers.IO) {
             database.setPlaybackPositionTicks(itemId, jellyfinApi.userId!!, positionTicks)
-            try {
+            syncApiCall(itemId) {
                 jellyfinApi.sessionApi.reportPlaybackProgress(
                     PlaybackProgressInfo(
                         itemId = itemId,
@@ -508,8 +511,6 @@ class JellyfinRepositoryImpl(
                         positionTicks = positionTicks,
                     ),
                 )
-            } catch (_: Exception) {
-                database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
             }
         }
     }
@@ -517,44 +518,28 @@ class JellyfinRepositoryImpl(
     override suspend fun markAsFavorite(itemId: UUID) {
         withContext(Dispatchers.IO) {
             database.setFavorite(jellyfinApi.userId!!, itemId, true)
-            try {
-                jellyfinApi.userDataApi.markFavoriteItem(itemId)
-            } catch (_: Exception) {
-                database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
-            }
+            syncApiCall(itemId) { jellyfinApi.userDataApi.markFavoriteItem(itemId) }
         }
     }
 
     override suspend fun unmarkAsFavorite(itemId: UUID) {
         withContext(Dispatchers.IO) {
             database.setFavorite(jellyfinApi.userId!!, itemId, false)
-            try {
-                jellyfinApi.userDataApi.unmarkFavoriteItem(itemId)
-            } catch (_: Exception) {
-                database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
-            }
+            syncApiCall(itemId) { jellyfinApi.userDataApi.unmarkFavoriteItem(itemId) }
         }
     }
 
     override suspend fun markAsPlayed(itemId: UUID) {
         withContext(Dispatchers.IO) {
             database.setPlayed(jellyfinApi.userId!!, itemId, true)
-            try {
-                jellyfinApi.userDataApi.markPlayedItem(itemId)
-            } catch (_: Exception) {
-                database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
-            }
+            syncApiCall(itemId) { jellyfinApi.userDataApi.markPlayedItem(itemId) }
         }
     }
 
     override suspend fun markAsUnplayed(itemId: UUID) {
         withContext(Dispatchers.IO) {
             database.setPlayed(jellyfinApi.userId!!, itemId, false)
-            try {
-                jellyfinApi.userDataApi.markUnplayedItem(itemId)
-            } catch (_: Exception) {
-                database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
-            }
+            syncApiCall(itemId) { jellyfinApi.userDataApi.markUnplayedItem(itemId) }
         }
     }
 

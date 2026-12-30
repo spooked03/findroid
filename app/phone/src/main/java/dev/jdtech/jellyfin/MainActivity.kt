@@ -35,8 +35,8 @@ class MainActivity : AppCompatActivity() {
                 if (state.isLoading) return@LaunchedEffect
                 val previouslyOffline = wasOffline
                 wasOffline = state.isOfflineMode
-                if (!state.isOfflineMode && (previouslyOffline == null || previouslyOffline)) {
-                    scheduleUserDataSync(this@MainActivity, restart = true)
+                if (!state.isOfflineMode && previouslyOffline != false) {
+                    scheduleUserDataSync(this@MainActivity, restart = previouslyOffline == true)
                 }
             }
 

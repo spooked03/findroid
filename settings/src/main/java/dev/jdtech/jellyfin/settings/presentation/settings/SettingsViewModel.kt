@@ -71,11 +71,6 @@ class SettingsViewModel @Inject constructor(private val appPreferences: AppPrefe
                             descriptionStringRes = R.string.offline_mode_summary,
                             iconDrawableId = R.drawable.ic_server_off,
                             supportedDeviceTypes = listOf(DeviceType.PHONE),
-                            onClick = {
-                                viewModelScope.launch {
-                                    eventsChannel.send(SettingsEvent.RestartActivity)
-                                }
-                            },
                             backendPreference = appPreferences.offlineMode,
                         ),
                     ),

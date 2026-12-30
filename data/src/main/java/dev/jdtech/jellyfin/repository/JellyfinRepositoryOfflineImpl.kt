@@ -26,6 +26,7 @@ import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -95,11 +96,11 @@ class JellyfinRepositoryOfflineImpl(
         sortBy: SortBy,
         sortOrder: SortOrder,
     ): Flow<PagingData<FindroidItem>> {
-        TODO("Not yet implemented")
+        return flowOf(PagingData.empty())
     }
 
     override suspend fun getPerson(personId: UUID): FindroidPerson {
-        TODO("Not yet implemented")
+        throw IllegalStateException("Person details not available in offline mode")
     }
 
     override suspend fun getPersonItems(
@@ -107,11 +108,11 @@ class JellyfinRepositoryOfflineImpl(
         includeTypes: List<BaseItemKind>?,
         recursive: Boolean,
     ): List<FindroidItem> {
-        TODO("Not yet implemented")
+        return emptyList()
     }
 
     override suspend fun getFavoriteItems(): List<FindroidItem> {
-        TODO("Not yet implemented")
+        return emptyList()
     }
 
     override suspend fun getSearchItems(query: String): List<FindroidItem> {
@@ -177,7 +178,7 @@ class JellyfinRepositoryOfflineImpl(
                     }
                 val indexOfLastPlayed = episodes.indexOfLast { it.played }
                 if (indexOfLastPlayed == -1) {
-                    result.add(episodes.first())
+                    episodes.firstOrNull()?.let { result.add(it) }
                 } else {
                     episodes.getOrNull(indexOfLastPlayed + 1)?.let { result.add(it) }
                 }
@@ -209,7 +210,7 @@ class JellyfinRepositoryOfflineImpl(
         }
 
     override suspend fun getStreamUrl(itemId: UUID, mediaSourceId: String): String {
-        TODO("Not yet implemented")
+        return ""
     }
 
     override suspend fun getSegments(itemId: UUID): List<FindroidSegment> =
@@ -299,9 +300,7 @@ class JellyfinRepositoryOfflineImpl(
         return ""
     }
 
-    override suspend fun updateDeviceName(name: String) {
-        TODO("Not yet implemented")
-    }
+    override suspend fun updateDeviceName(name: String) {}
 
     override suspend fun getUserConfiguration(): UserConfiguration? {
         return null
