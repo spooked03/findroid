@@ -107,6 +107,7 @@ fun NavigationRoot(
     hasServers: Boolean,
     hasCurrentServer: Boolean,
     hasCurrentUser: Boolean,
+    onRetryOnline: () -> Boolean = { false },
 ) {
     val setupComplete = hasServers && hasCurrentServer && hasCurrentUser
 
@@ -176,6 +177,7 @@ fun NavigationRoot(
                 searchBarState = searchBarState,
                 permissionViewModel = permissionViewModel,
                 permissionApplicable = permissionState.currentRequest != null,
+                onRetryOnline = onRetryOnline,
             )
         }
     } else {
@@ -203,6 +205,7 @@ private fun MainNavigation(
     searchBarState: SearchBarState,
     permissionViewModel: PermissionViewModel,
     permissionApplicable: Boolean,
+    onRetryOnline: () -> Boolean,
 ) {
     val scope = rememberCoroutineScope()
 
@@ -226,6 +229,13 @@ private fun MainNavigation(
     LaunchedEffect(topLevelRoute) {
         if (topLevelRoute != MediaRoute && searchBarState.targetValue == SearchBarValue.Expanded) {
             scope.launch { searchBarState.animateToCollapsed() }
+        }
+    }
+
+    // Media tab is hidden while offline: return to Home if offline mode activates while on Media.
+    LaunchedEffect(isOfflineMode) {
+        if (isOfflineMode && topLevelRoute == MediaRoute) {
+            navigator.navigate(HomeRoute)
         }
     }
 
@@ -263,6 +273,7 @@ private fun MainNavigation(
             searchBarState = searchBarState,
             permissionViewModel = permissionViewModel,
             permissionApplicable = permissionApplicable,
+            onRetryOnline = onRetryOnline,
         )
     }
 
@@ -421,6 +432,7 @@ private fun EntryProviderScope<NavKey>.mainEntries(
     searchBarState: SearchBarState,
     permissionViewModel: PermissionViewModel,
     permissionApplicable: Boolean,
+    onRetryOnline: () -> Boolean,
 ) {
     setupEntries(
         navigate = navigator::navigate,
@@ -450,6 +462,7 @@ private fun EntryProviderScope<NavKey>.mainEntries(
                 },
             onManageServers = dropUnlessResumed { navigator.navigate(ServersRoute) },
             onItemClick = resumedAction { item -> navigateToItem(navigator, item) },
+            onRetryOnline = onRetryOnline,
         )
     }
     entry<MediaRoute> {

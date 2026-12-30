@@ -3,6 +3,8 @@ package dev.jdtech.jellyfin.viewmodels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.jdtech.jellyfin.connectivity.ConnectivityMonitor
+import dev.jdtech.jellyfin.connectivity.ConnectivityState
 import dev.jdtech.jellyfin.database.ServerDatabaseDao
 import dev.jdtech.jellyfin.models.Server
 import dev.jdtech.jellyfin.models.User
@@ -18,8 +20,11 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class MainViewModel
 @Inject
-constructor(private val appPreferences: AppPreferences, private val database: ServerDatabaseDao) :
-    ViewModel() {
+constructor(
+    private val appPreferences: AppPreferences,
+    private val database: ServerDatabaseDao,
+    private val connectivityMonitor: ConnectivityMonitor,
+) : ViewModel() {
     private val _state = MutableStateFlow(MainState())
     val state = _state.asStateFlow()
 
@@ -34,6 +39,11 @@ constructor(private val appPreferences: AppPreferences, private val database: Se
 
     init {
         check()
+    }
+
+    fun retryOnline(): Boolean {
+        if (appPreferences.getValue(appPreferences.offlineMode)) return false
+        return connectivityMonitor.retryOnline()
     }
 
     fun loadServerAndUser() {
@@ -85,14 +95,16 @@ constructor(private val appPreferences: AppPreferences, private val database: Se
                     setupFlags,
                     appPreferences.observe(appPreferences.dynamicColors),
                     appPreferences.observe(appPreferences.offlineMode),
-                ) { flags, dynamicColors, offlineMode ->
+                    connectivityMonitor.state,
+                ) { flags, dynamicColors, offlineMode, connectivityState ->
                     MainState(
                         isLoading = false,
                         isDynamicColors = dynamicColors,
                         hasServers = flags.hasServers,
                         hasCurrentServer = flags.hasCurrentServer,
                         hasCurrentUser = flags.hasCurrentUser,
-                        isOfflineMode = offlineMode,
+                        isOfflineMode =
+                            offlineMode || connectivityState != ConnectivityState.Online,
                     )
                 }
                 .collect { mainState -> _state.emit(mainState) }
