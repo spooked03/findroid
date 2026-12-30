@@ -12,11 +12,15 @@ enum class MPVTrackType(val type: String) : Parcelable {
 
     companion object {
         fun fromMedia3TrackType(trackType: Int): MPVTrackType {
+            return fromMedia3TrackTypeOrNull(trackType) ?: SUBTITLE
+        }
+
+        fun fromMedia3TrackTypeOrNull(trackType: Int): MPVTrackType? {
             return when (trackType) {
                 C.TRACK_TYPE_VIDEO -> VIDEO
                 C.TRACK_TYPE_AUDIO -> AUDIO
                 C.TRACK_TYPE_TEXT -> SUBTITLE
-                else -> SUBTITLE
+                else -> null
             }
         }
     }

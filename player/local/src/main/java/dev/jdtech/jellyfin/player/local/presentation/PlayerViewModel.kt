@@ -14,6 +14,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -26,6 +27,10 @@ import dev.jdtech.jellyfin.player.core.domain.models.Trickplay
 import dev.jdtech.jellyfin.player.local.R
 import dev.jdtech.jellyfin.player.local.domain.PlayerBackendSelector
 import dev.jdtech.jellyfin.player.local.domain.PlaylistManager
+import dev.jdtech.jellyfin.player.local.domain.RememberedTrackSelection
+import dev.jdtech.jellyfin.player.local.domain.ResolvedTrackSelection
+import dev.jdtech.jellyfin.player.local.domain.TrackSelectionResolver
+import dev.jdtech.jellyfin.player.local.domain.TrackSelectionStore
 import dev.jdtech.jellyfin.player.local.mpv.MPVPlayer
 import dev.jdtech.jellyfin.repository.JellyfinRepository
 import dev.jdtech.jellyfin.settings.domain.AppPreferences
@@ -55,6 +60,7 @@ constructor(
     private val playlistManager: PlaylistManager,
     private val repository: JellyfinRepository,
     private val appPreferences: AppPreferences,
+    private val trackSelectionStore: TrackSelectionStore,
     private val savedStateHandle: SavedStateHandle,
 ) : ViewModel(), Player.Listener {
     private val _player = MutableStateFlow<Player?>(null)
@@ -92,6 +98,17 @@ constructor(
     )
 
     private var items: MutableList<PlayerItem> = mutableListOf()
+
+    private data class TrackResolutionState(
+        val player: Player,
+        val itemId: UUID,
+        var audioResolved: Boolean = false,
+        var subtitleResolved: Boolean = false,
+        var userOverrodeAudio: Boolean = false,
+        var userOverrodeSubtitle: Boolean = false,
+    )
+
+    private var trackResolutionState: TrackResolutionState? = null
 
     var playWhenReady = true
     var isPausedInBackground = false
@@ -222,6 +239,7 @@ constructor(
 
         existingPlayer?.removeListener(this)
         existingPlayer?.release()
+        trackResolutionState = null
 
         val newPlayer = buildPlayer(targetBackend)
         newPlayer.addListener(this)
@@ -275,6 +293,8 @@ constructor(
                     playbackPosition
                 }
 
+            trackResolutionState = null
+            clearTrackSelectionOverrides(activePlayer)
             activePlayer.setMediaItems(mediaItems, 0, startPosition)
             activePlayer.prepare()
             activePlayer.playWhenReady = playWhenReady && !isPausedInBackground
@@ -283,15 +303,17 @@ constructor(
 
     private fun PlayerItem.toMediaItem(): MediaItem {
         val streamUrl = mediaSourceUri
-        val mediaSubtitles = externalSubtitles.map { externalSubtitle ->
-            MediaItem.SubtitleConfiguration.Builder(externalSubtitle.uri)
-                .setLabel(
-                    externalSubtitle.title.ifBlank { application.getString(R.string.external) },
-                )
-                .setMimeType(externalSubtitle.mimeType)
-                .setLanguage(externalSubtitle.language)
-                .build()
-        }
+        val mediaSubtitles =
+            externalSubtitles.mapIndexed { index, externalSubtitle ->
+                MediaItem.SubtitleConfiguration.Builder(externalSubtitle.uri)
+                    .setId(TrackSelectionResolver.buildExternalSubtitleId(externalSubtitle, index))
+                    .setLabel(
+                        externalSubtitle.title.ifBlank { application.getString(R.string.external) },
+                    )
+                    .setMimeType(externalSubtitle.mimeType)
+                    .setLanguage(externalSubtitle.language.ifBlank { null })
+                    .build()
+            }
 
         val mediaItem =
             MediaItem.Builder()
@@ -332,6 +354,7 @@ constructor(
         currentMediaItemIndex = 0
         currentPlayer?.removeListener(this)
         currentPlayer?.release()
+        trackResolutionState = null
         _player.value = null
         activeBackend = null
     }
@@ -411,6 +434,22 @@ constructor(
         Timber.d("Playing MediaItem: ${mediaItem?.mediaId}")
         val currentPlayer = _player.value ?: return
         savedStateHandle["mediaItemIndex"] = currentPlayer.currentMediaItemIndex
+        val transitionedItem =
+            mediaItem?.mediaId?.let { id -> items.firstOrNull { it.itemId.toString() == id } }
+        if (transitionedItem != null) {
+            val targetBackend =
+                PlayerBackendSelector.selectBackend(configuredBackend, transitionedItem)
+            val existingState = trackResolutionState
+            val isNewItem =
+                existingState == null ||
+                    existingState.player !== currentPlayer ||
+                    existingState.itemId != transitionedItem.itemId
+            if (targetBackend == activeBackend && isNewItem) {
+                trackResolutionState =
+                    TrackResolutionState(player = currentPlayer, itemId = transitionedItem.itemId)
+                clearTrackSelectionOverrides(currentPlayer)
+            }
+        }
         viewModelScope.launch {
             try {
                 val activePlayer = _player.value ?: return@launch
@@ -546,8 +585,190 @@ constructor(
         releasePlayer()
     }
 
+    override fun onTracksChanged(tracks: Tracks) {
+        val currentPlayer = _player.value ?: return
+        if (tracks.groups.isEmpty()) return
+
+        val currentItem = getCurrentPlayerItem(currentPlayer) ?: return
+        val state = getOrCreateTrackResolutionState(currentPlayer, currentItem.itemId)
+        if (state.audioResolved && state.subtitleResolved) return
+
+        val scopeKey = currentItem.trackSelectionScopeKey()
+        val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO && it.isSupported }
+        val subtitleGroups =
+            tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }
+
+        val currentParams = currentPlayer.trackSelectionParameters
+        val builder = currentParams.buildUpon()
+        var paramsChanged = false
+
+        if (!state.audioResolved && !state.userOverrodeAudio && audioGroups.isNotEmpty()) {
+            val rememberedAudio = trackSelectionStore.getSelection(scopeKey, C.TRACK_TYPE_AUDIO)
+            val preferredAudio = appPreferences.getValue(appPreferences.preferredAudioLanguage)
+            val resolution =
+                TrackSelectionResolver.resolveTrackSelection(
+                    trackType = C.TRACK_TYPE_AUDIO,
+                    item = currentItem,
+                    availableGroups = audioGroups,
+                    rememberedSelection = rememberedAudio,
+                    preferredLanguage = preferredAudio,
+                )
+            if (resolution != ResolvedTrackSelection.Defer) {
+                state.audioResolved = true
+                if (
+                    applyResolvedTrackSelection(
+                        builder = builder,
+                        currentParams = currentParams,
+                        currentPlayer = currentPlayer,
+                        trackType = C.TRACK_TYPE_AUDIO,
+                        groups = audioGroups,
+                        resolution = resolution,
+                    )
+                ) {
+                    paramsChanged = true
+                }
+            }
+        }
+
+        val hasMediaTracks =
+            tracks.groups.any {
+                it.type == C.TRACK_TYPE_VIDEO ||
+                    it.type == C.TRACK_TYPE_AUDIO ||
+                    it.type == C.TRACK_TYPE_TEXT
+            }
+        if (!state.subtitleResolved && !state.userOverrodeSubtitle && hasMediaTracks) {
+            val rememberedSubtitle = trackSelectionStore.getSelection(scopeKey, C.TRACK_TYPE_TEXT)
+            val preferredSubtitle =
+                appPreferences.getValue(appPreferences.preferredSubtitleLanguage)
+            val resolution =
+                TrackSelectionResolver.resolveTrackSelection(
+                    trackType = C.TRACK_TYPE_TEXT,
+                    item = currentItem,
+                    availableGroups = subtitleGroups,
+                    rememberedSelection = rememberedSubtitle,
+                    preferredLanguage = preferredSubtitle,
+                )
+            if (resolution != ResolvedTrackSelection.Defer) {
+                state.subtitleResolved = true
+                if (
+                    applyResolvedTrackSelection(
+                        builder = builder,
+                        currentParams = currentParams,
+                        currentPlayer = currentPlayer,
+                        trackType = C.TRACK_TYPE_TEXT,
+                        groups = subtitleGroups,
+                        resolution = resolution,
+                    )
+                ) {
+                    paramsChanged = true
+                }
+            }
+        }
+
+        if (paramsChanged) {
+            currentPlayer.trackSelectionParameters = builder.build()
+        }
+    }
+
+    private fun applyResolvedTrackSelection(
+        builder: TrackSelectionParameters.Builder,
+        currentParams: TrackSelectionParameters,
+        currentPlayer: Player,
+        trackType: @C.TrackType Int,
+        groups: List<Tracks.Group>,
+        resolution: ResolvedTrackSelection,
+    ): Boolean {
+        return when (resolution) {
+            is ResolvedTrackSelection.Select -> {
+                val targetGroup = groups.getOrNull(resolution.groupIndex) ?: return false
+                val isDisabled = currentParams.disabledTrackTypes.contains(trackType)
+                val existingOverride = currentParams.overrides[targetGroup.mediaTrackGroup]
+                val needsExplicitPinOnMpv = currentPlayer is MPVPlayer && existingOverride == null
+                if (targetGroup.isSelected && !isDisabled && !needsExplicitPinOnMpv) {
+                    false
+                } else {
+                    builder
+                        .setOverrideForType(TrackSelectionOverride(targetGroup.mediaTrackGroup, 0))
+                        .setTrackTypeDisabled(trackType, false)
+                    true
+                }
+            }
+            ResolvedTrackSelection.Disable -> {
+                val alreadyDisabled =
+                    currentParams.disabledTrackTypes.contains(trackType) &&
+                        groups.none { it.isSelected }
+                if (alreadyDisabled) {
+                    false
+                } else {
+                    builder.clearOverridesOfType(trackType).setTrackTypeDisabled(trackType, true)
+                    true
+                }
+            }
+            ResolvedTrackSelection.Defer,
+            ResolvedTrackSelection.KeepDefault -> false
+        }
+    }
+
+    private fun PlayerItem.trackSelectionScopeKey(): String = (seriesId ?: itemId).toString()
+
+    private fun getCurrentPlayerItem(currentPlayer: Player): PlayerItem? {
+        val mediaId = currentPlayer.currentMediaItem?.mediaId ?: return null
+        return items.firstOrNull { it.itemId.toString() == mediaId }
+    }
+
+    private fun getOrCreateTrackResolutionState(
+        currentPlayer: Player,
+        itemId: UUID,
+    ): TrackResolutionState {
+        val existing = trackResolutionState
+        if (existing != null && existing.player === currentPlayer && existing.itemId == itemId) {
+            return existing
+        }
+        return TrackResolutionState(player = currentPlayer, itemId = itemId).also {
+            trackResolutionState = it
+        }
+    }
+
+    private fun clearTrackSelectionOverrides(currentPlayer: Player) {
+        val params = currentPlayer.trackSelectionParameters
+        val hasOverrides =
+            params.overrides.keys.any {
+                it.type == C.TRACK_TYPE_AUDIO || it.type == C.TRACK_TYPE_TEXT
+            }
+        val hasDisabled =
+            params.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO) ||
+                params.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+        if (!hasOverrides && !hasDisabled) return
+        currentPlayer.trackSelectionParameters =
+            params
+                .buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .build()
+    }
+
     fun switchToTrack(trackType: @C.TrackType Int, index: Int) {
         val currentPlayer = _player.value ?: return
+        val currentItem = getCurrentPlayerItem(currentPlayer)
+        val state = currentItem?.let { getOrCreateTrackResolutionState(currentPlayer, it.itemId) }
+        val supportedGroups =
+            currentPlayer.currentTracks.groups.filter { it.type == trackType && it.isSupported }
+
+        if (state != null) {
+            when (trackType) {
+                C.TRACK_TYPE_AUDIO -> {
+                    state.userOverrodeAudio = true
+                    state.audioResolved = true
+                }
+                C.TRACK_TYPE_TEXT -> {
+                    state.userOverrodeSubtitle = true
+                    state.subtitleResolved = true
+                }
+            }
+        }
+
         // Index -1 equals disable track
         if (index == -1) {
             currentPlayer.trackSelectionParameters =
@@ -556,20 +777,37 @@ constructor(
                     .clearOverridesOfType(trackType)
                     .setTrackTypeDisabled(trackType, true)
                     .build()
+
+            if (currentItem != null) {
+                trackSelectionStore.saveSelection(
+                    scopeKey = currentItem.trackSelectionScopeKey(),
+                    trackType = trackType,
+                    selection = RememberedTrackSelection(disabled = true),
+                )
+            }
         } else {
+            val selectedGroup = supportedGroups.getOrNull(index) ?: return
             currentPlayer.trackSelectionParameters =
                 currentPlayer.trackSelectionParameters
                     .buildUpon()
-                    .setOverrideForType(
-                        TrackSelectionOverride(
-                            currentPlayer.currentTracks.groups
-                                .filter { it.type == trackType && it.isSupported }[index]
-                                .mediaTrackGroup,
-                            0,
-                        ),
-                    )
+                    .setOverrideForType(TrackSelectionOverride(selectedGroup.mediaTrackGroup, 0))
                     .setTrackTypeDisabled(trackType, false)
                     .build()
+
+            if (currentItem != null) {
+                val remembered =
+                    TrackSelectionResolver.createRememberedSelection(
+                        trackType = trackType,
+                        item = currentItem,
+                        availableGroups = supportedGroups,
+                        selectedIndex = index,
+                    )
+                trackSelectionStore.saveSelection(
+                    scopeKey = currentItem.trackSelectionScopeKey(),
+                    trackType = trackType,
+                    selection = remembered,
+                )
+            }
         }
     }
 

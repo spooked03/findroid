@@ -18,6 +18,9 @@ data class FindroidMediaStream(
     val height: Int?,
     val width: Int?,
     val videoDoViTitle: String?,
+    val index: Int? = null,
+    val isDefault: Boolean = false,
+    val isForced: Boolean = false,
 )
 
 fun MediaStream.toFindroidMediaStream(jellyfinRepository: JellyfinRepository): FindroidMediaStream {
@@ -34,6 +37,9 @@ fun MediaStream.toFindroidMediaStream(jellyfinRepository: JellyfinRepository): F
         height = height,
         width = width,
         videoDoViTitle = videoDoViTitle,
+        index = index,
+        isDefault = isDefault,
+        isForced = isForced,
     )
 }
 
