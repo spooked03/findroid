@@ -628,11 +628,12 @@ constructor(
             }
         }
 
-        val hasMediaTracks = tracks.groups.any {
-            it.type == C.TRACK_TYPE_VIDEO ||
-                it.type == C.TRACK_TYPE_AUDIO ||
-                it.type == C.TRACK_TYPE_TEXT
-        }
+        val hasMediaTracks =
+            tracks.groups.any {
+                it.type == C.TRACK_TYPE_VIDEO ||
+                    it.type == C.TRACK_TYPE_AUDIO ||
+                    it.type == C.TRACK_TYPE_TEXT
+            }
         if (!state.subtitleResolved && !state.userOverrodeSubtitle && hasMediaTracks) {
             val rememberedSubtitle = trackSelectionStore.getSelection(scopeKey, C.TRACK_TYPE_TEXT)
             val preferredSubtitle =
@@ -728,9 +729,10 @@ constructor(
 
     private fun clearTrackSelectionOverrides(currentPlayer: Player) {
         val params = currentPlayer.trackSelectionParameters
-        val hasOverrides = params.overrides.keys.any {
-            it.type == C.TRACK_TYPE_AUDIO || it.type == C.TRACK_TYPE_TEXT
-        }
+        val hasOverrides =
+            params.overrides.keys.any {
+                it.type == C.TRACK_TYPE_AUDIO || it.type == C.TRACK_TYPE_TEXT
+            }
         val hasDisabled =
             params.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO) ||
                 params.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)

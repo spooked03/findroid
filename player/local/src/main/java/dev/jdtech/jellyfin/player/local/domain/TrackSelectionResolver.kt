@@ -164,8 +164,9 @@ object TrackSelectionResolver {
         }
 
         val defaultStream = getServerDefaultStream(trackType, item)
-        val defaultCandidate =
-            defaultStream?.let { matchStreamToCandidate(trackType, item, it, candidates) }
+        val defaultCandidate = defaultStream?.let {
+            matchStreamToCandidate(trackType, item, it, candidates)
+        }
 
         // Priority 2: Findroid's local preferred audio / subtitle language
         val normalizedPreferred = normalizeLanguage(preferredLanguage)
@@ -268,9 +269,10 @@ object TrackSelectionResolver {
             if (isExternal) {
                 embeddedOrdinal = null
                 externalOrdinal = externalOrdinalCounter++
-                val byIndex = marker.streamIndex?.let { idx ->
-                    externalStreams.firstOrNull { it.index == idx }
-                }
+                val byIndex =
+                    marker.streamIndex?.let { idx ->
+                        externalStreams.firstOrNull { it.index == idx }
+                    }
                 val byPos = marker.externalPos?.let { pos -> externalStreams.getOrNull(pos) }
                 matchedStream = byIndex ?: byPos ?: externalStreams.getOrNull(externalOrdinal)
             } else {
@@ -413,8 +415,9 @@ object TrackSelectionResolver {
 
         // Exact external subtitle ID match
         if (stream.isExternal && stream.index != null) {
-            val exactExternal =
-                candidates.firstOrNull { it.isExternal && it.streamIndex == stream.index }
+            val exactExternal = candidates.firstOrNull {
+                it.isExternal && it.streamIndex == stream.index
+            }
             if (exactExternal != null) return exactExternal
         }
 
