@@ -24,7 +24,8 @@ import timber.log.Timber
 class PlaylistManager @Inject internal constructor(private val repository: JellyfinRepository) {
     private var startItem: FindroidItem? = null
     private var items: List<FindroidItem> = emptyList()
-    private val playerItems: MutableList<PlayerItem> = mutableListOf()
+    private val cachedPlayerItems: MutableMap<UUID, PlayerItem> = mutableMapOf()
+    private val loadedItemIds: MutableSet<UUID> = mutableSetOf()
     var currentItemIndex: Int = 0
 
     suspend fun getInitialItem(
@@ -124,9 +125,18 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
         val playbackPosition =
             if (!startFromBeginning) initialItem.playbackPositionTicks.div(10000) else 0
         val playerItem = initialItem.toPlayerItem(mediaSourceIndex, playbackPosition)
-        playerItems.add(playerItem)
+        cachedPlayerItems.clear()
+        loadedItemIds.clear()
+        cachedPlayerItems[playerItem.itemId] = playerItem
+        loadedItemIds.add(playerItem.itemId)
 
         return playerItem
+    }
+
+    fun resetLoadedItems(currentItem: PlayerItem) {
+        loadedItemIds.clear()
+        loadedItemIds.add(currentItem.itemId)
+        cachedPlayerItems[currentItem.itemId] = currentItem
     }
 
     suspend fun getPreviousPlayerItem(): PlayerItem? {
@@ -137,17 +147,18 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
             when (startItem) {
                 is FindroidMovie -> null
                 is FindroidEpisode -> {
-                    if (currentItemIndex == 0) {
+                    if (currentItemIndex <= 0) {
                         null
                     } else {
                         val item = items[itemIndex]
-                        if (playerItems.firstOrNull { it.itemId == item.id } == null) {
-                            try {
-                                item.toPlayerItem(null, 0L)
-                            } catch (e: Exception) {
-                                Timber.e("Failed to retrieve previous player item: $e")
-                                null
-                            }
+                        if (item.id !in loadedItemIds) {
+                            cachedPlayerItems[item.id]?.copy(playbackPosition = 0L)
+                                ?: try {
+                                    item.toPlayerItem(null, 0L)
+                                } catch (e: Exception) {
+                                    Timber.e("Failed to retrieve previous player item: $e")
+                                    null
+                                }
                         } else {
                             null
                         }
@@ -157,7 +168,8 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
             }
 
         if (playerItem != null) {
-            playerItems.add(playerItem)
+            cachedPlayerItems[playerItem.itemId] = playerItem
+            loadedItemIds.add(playerItem.itemId)
         }
 
         return playerItem
@@ -171,17 +183,18 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
             when (startItem) {
                 is FindroidMovie -> null
                 is FindroidEpisode -> {
-                    if (currentItemIndex == items.lastIndex) {
+                    if (currentItemIndex >= items.lastIndex) {
                         null
                     } else {
                         val item = items[itemIndex]
-                        if (playerItems.firstOrNull { it.itemId == item.id } == null) {
-                            try {
-                                item.toPlayerItem(null, 0L)
-                            } catch (e: Exception) {
-                                Timber.e("Failed to retrieve next player item: $e")
-                                null
-                            }
+                        if (item.id !in loadedItemIds) {
+                            cachedPlayerItems[item.id]?.copy(playbackPosition = 0L)
+                                ?: try {
+                                    item.toPlayerItem(null, 0L)
+                                } catch (e: Exception) {
+                                    Timber.e("Failed to retrieve next player item: $e")
+                                    null
+                                }
                         } else {
                             null
                         }
@@ -191,7 +204,8 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
             }
 
         if (playerItem != null) {
-            playerItems.add(playerItem)
+            cachedPlayerItems[playerItem.itemId] = playerItem
+            loadedItemIds.add(playerItem.itemId)
         }
 
         return playerItem
@@ -254,9 +268,10 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
         val videoStream =
             mediaSource.mediaStreams.firstOrNull { it.type == MediaStreamType.VIDEO }
         val isHdr =
-            videoStream?.videoRangeType != null &&
+            (videoStream?.videoRangeType != null &&
                 videoStream.videoRangeType != VideoRangeType.UNKNOWN &&
-                videoStream.videoRangeType != VideoRangeType.SDR
+                videoStream.videoRangeType != VideoRangeType.SDR) ||
+                !videoStream?.videoDoViTitle.isNullOrBlank()
         return PlayerItem(
             name = name,
             itemId = id,

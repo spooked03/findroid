@@ -39,6 +39,7 @@ abstract class BasePlayerActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
 
+        viewModel.isPausedInBackground = false
         if (wasPip) {
             wasPip = false
         } else {
@@ -53,6 +54,7 @@ abstract class BasePlayerActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) {
             wasPip = true
         } else {
+            viewModel.isPausedInBackground = true
             viewModel.player?.let { player ->
                 viewModel.playWhenReady = player.playWhenReady
                 player.playWhenReady = false

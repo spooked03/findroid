@@ -199,7 +199,8 @@ class PlayerGestureHelper(
     }
 
     private fun togglePlayback() {
-        playerView.player?.playWhenReady = !playerView.player?.playWhenReady!!
+        val player = playerView.player ?: return
+        player.playWhenReady = !player.playWhenReady
         animateRipple(activity.binding.imagePlaybackAnimationRipple)
     }
 
@@ -455,6 +456,7 @@ class PlayerGestureHelper(
 
     fun updateZoomMode(enabled: Boolean) {
         if (playerView.player is MPVPlayer) {
+            playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
             (playerView.player as MPVPlayer).updateZoomMode(enabled)
         } else {
             playerView.resizeMode =
