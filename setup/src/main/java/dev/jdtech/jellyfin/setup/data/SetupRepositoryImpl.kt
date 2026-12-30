@@ -1,6 +1,7 @@
 package dev.jdtech.jellyfin.setup.data
 
 import dev.jdtech.jellyfin.api.JellyfinApi
+import dev.jdtech.jellyfin.connectivity.ConnectivityMonitor
 import dev.jdtech.jellyfin.core.R as CoreR
 import dev.jdtech.jellyfin.database.ServerDatabaseDao
 import dev.jdtech.jellyfin.models.ExceptionUiText
@@ -31,6 +32,7 @@ class SetupRepositoryImpl(
     private val jellyfinApi: JellyfinApi,
     private val database: ServerDatabaseDao,
     private val appPreferences: AppPreferences,
+    private val connectivityMonitor: ConnectivityMonitor,
 ) : SetupRepository {
     override fun discoverServers(): Flow<ServerDiscoveryInfo> {
         return jellyfinApi.jellyfin.discovery.discoverLocalServers()
@@ -72,6 +74,7 @@ class SetupRepositoryImpl(
             api.update(baseUrl = serverAddress.address, accessToken = user?.accessToken)
             userId = user?.id
         }
+        connectivityMonitor.retryOnline()
     }
 
     override suspend fun addServer(address: String): Server {
@@ -297,5 +300,6 @@ class SetupRepositoryImpl(
         server.currentServerAddressId = address.id
         database.updateServer(server)
         jellyfinApi.apply { api.update(baseUrl = address.address) }
+        connectivityMonitor.retryOnline()
     }
 }
