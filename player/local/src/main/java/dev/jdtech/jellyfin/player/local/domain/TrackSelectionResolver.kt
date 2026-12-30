@@ -25,6 +25,18 @@ object TrackSelectionResolver {
 
     private val WHITESPACE_REGEX = Regex("\\s+")
 
+    private val DTS_CODECS =
+        setOf(
+            "dts",
+            "dca",
+            "dtsc",
+            "dtse",
+            "dtsh",
+            "dtsl",
+            "audio/vnd.dts",
+            "audio/vnd.dts.hd",
+        )
+
     private val LEGACY_ISO1_MAP = mapOf("iw" to "he", "in" to "id", "ji" to "yi")
 
     private val BIBLIOGRAPHIC_TO_ISO1 =
@@ -256,12 +268,11 @@ object TrackSelectionResolver {
             if (isExternal) {
                 embeddedOrdinal = null
                 externalOrdinal = externalOrdinalCounter++
-                matchedStream =
-                    marker.streamIndex?.let { idx ->
-                        externalStreams.firstOrNull { it.index == idx }
-                    }
-                        ?: marker.externalPos?.let { pos -> externalStreams.getOrNull(pos) }
-                        ?: externalStreams.getOrNull(externalOrdinal)
+                val byIndex = marker.streamIndex?.let { idx ->
+                    externalStreams.firstOrNull { it.index == idx }
+                }
+                val byPos = marker.externalPos?.let { pos -> externalStreams.getOrNull(pos) }
+                matchedStream = byIndex ?: byPos ?: externalStreams.getOrNull(externalOrdinal)
             } else {
                 embeddedOrdinal = embeddedOrdinalCounter++
                 externalOrdinal = null
@@ -645,10 +656,8 @@ object TrackSelectionResolver {
     }
 
     private fun normalizeSingleCodec(raw: String?): String? {
-        val value =
-            raw?.trim()?.lowercase(Locale.ROOT)?.substringBefore(',')?.takeIf {
-                it.isNotBlank() && it != "null"
-            } ?: return null
+        val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.substringBefore(',')
+        val value = cleaned?.takeIf { it.isNotBlank() && it != "null" } ?: return null
 
         return when {
             value in setOf("subrip", "srt", "application/x-subrip") -> "srt"
@@ -664,17 +673,7 @@ object TrackSelectionResolver {
                 value == "audio/mp4a-latm" -> "aac"
             value in setOf("ac3", "ac-3", "audio/ac3") -> "ac3"
             value in setOf("eac3", "ec-3", "ec+3", "audio/eac3", "audio/eac3-joc") -> "eac3"
-            value in
-                setOf(
-                    "dts",
-                    "dca",
-                    "dtsc",
-                    "dtse",
-                    "dtsh",
-                    "dtsl",
-                    "audio/vnd.dts",
-                    "audio/vnd.dts.hd",
-                ) -> "dts"
+            value in DTS_CODECS -> "dts"
             value in setOf("truehd", "mlpa", "audio/true-hd") -> "truehd"
             value in setOf("opus", "audio/opus") -> "opus"
             value in setOf("flac", "audio/flac") -> "flac"
