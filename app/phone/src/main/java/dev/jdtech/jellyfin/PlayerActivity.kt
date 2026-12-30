@@ -145,6 +145,9 @@ class PlayerActivity : BasePlayerActivity() {
                     viewModel.playerFlow.collect { player ->
                         binding.playerView.player = player
                         updateMediaSession(player)
+                        if (player != null) {
+                            playerGestureHelper?.let { it.updateZoomMode(it.isZoomEnabled) }
+                        }
                     }
                 }
 
@@ -326,8 +329,7 @@ class PlayerActivity : BasePlayerActivity() {
 
         if (appPreferences.getValue(appPreferences.playerTrickplay)) {
             val imagePreview = binding.playerView.findViewById<ImageView>(R.id.image_preview)
-            previewScrubListener =
-                PreviewScrubListener(imagePreview, timeBar) { viewModel.player }
+            previewScrubListener = PreviewScrubListener(imagePreview, timeBar) { viewModel.player }
 
             timeBar.addListener(previewScrubListener!!)
         }
@@ -390,10 +392,10 @@ class PlayerActivity : BasePlayerActivity() {
                     it.width.coerceAtMost((it.height * 2.39f).toInt()),
                     it.height.coerceAtMost((it.width * 2.39f).toInt()),
                 )
-            }
+            } ?: displayAspectRatio
 
         val sourceRectHint =
-            if (displayAspectRatio < aspectRatio!!) {
+            if (displayAspectRatio < aspectRatio) {
                 val space =
                     ((binding.playerView.height -
                             (binding.playerView.width.toFloat() / aspectRatio.toFloat())) / 2)

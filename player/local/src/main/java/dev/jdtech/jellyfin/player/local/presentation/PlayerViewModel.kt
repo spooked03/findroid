@@ -13,6 +13,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -92,8 +93,8 @@ constructor(
 
     private var items: MutableList<PlayerItem> = mutableListOf()
 
-    private val trackSelector = DefaultTrackSelector(application)
     var playWhenReady = true
+    var isPausedInBackground = false
     private var currentMediaItemIndex = savedStateHandle["mediaItemIndex"] ?: 0
     private var playbackPosition: Long = savedStateHandle["position"] ?: 0
     private var currentMediaItemSegments: List<FindroidSegment> = emptyList()
@@ -128,24 +129,38 @@ constructor(
                 .setUsage(C.USAGE_MEDIA)
                 .build()
 
-        trackSelector.setParameters(
-            trackSelector
-                .buildUponParameters()
-                .setTunnelingEnabled(true)
-                .setPreferredAudioLanguage(
-                    appPreferences.getValue(appPreferences.preferredAudioLanguage),
-                )
-                .setPreferredTextLanguage(
-                    appPreferences.getValue(appPreferences.preferredSubtitleLanguage),
-                ),
-        )
-
         if (configuredBackend != PlayerBackendSelector.BACKEND_AUTO) {
             val initialPlayer = buildPlayer(configuredBackend)
             initialPlayer.addListener(this)
             activeBackend = configuredBackend
             _player.value = initialPlayer
         }
+    }
+
+    private fun buildTrackSelector(): DefaultTrackSelector {
+        return DefaultTrackSelector(application).apply {
+            setParameters(
+                buildUponParameters()
+                    .setTunnelingEnabled(true)
+                    .setPreferredAudioLanguage(
+                        appPreferences.getValue(appPreferences.preferredAudioLanguage),
+                    )
+                    .setPreferredTextLanguage(
+                        appPreferences.getValue(appPreferences.preferredSubtitleLanguage),
+                    ),
+            )
+        }
+    }
+
+    private fun buildBaseTrackSelectionParameters(): TrackSelectionParameters {
+        return TrackSelectionParameters.DEFAULT.buildUpon()
+            .setPreferredAudioLanguage(
+                appPreferences.getValue(appPreferences.preferredAudioLanguage),
+            )
+            .setPreferredTextLanguage(
+                appPreferences.getValue(appPreferences.preferredSubtitleLanguage),
+            )
+            .build()
     }
 
     private fun buildPlayer(backend: String): Player {
@@ -158,7 +173,7 @@ constructor(
                         )
                 ExoPlayer.Builder(application, renderersFactory)
                     .setAudioAttributes(audioAttributes, true)
-                    .setTrackSelector(trackSelector)
+                    .setTrackSelector(buildTrackSelector())
                     .setSeekBackIncrementMs(
                         appPreferences.getValue(appPreferences.playerSeekBackInc),
                     )
@@ -171,7 +186,7 @@ constructor(
             PlayerBackendSelector.BACKEND_MPV -> {
                 MPVPlayer.Builder(application)
                     .setAudioAttributes(audioAttributes, true)
-                    .setTrackSelectionParameters(trackSelector.parameters)
+                    .setTrackSelectionParameters(buildBaseTrackSelectionParameters())
                     .setSeekBackIncrementMs(
                         appPreferences.getValue(appPreferences.playerSeekBackInc),
                     )
@@ -262,7 +277,7 @@ constructor(
 
             activePlayer.setMediaItems(mediaItems, 0, startPosition)
             activePlayer.prepare()
-            activePlayer.play()
+            activePlayer.playWhenReady = playWhenReady && !isPausedInBackground
         }
     }
 
@@ -406,6 +421,7 @@ constructor(
                             PlayerBackendSelector.selectBackend(configuredBackend, item)
                         if (targetBackend != activeBackend) {
                             val newPlayer = ensurePlayerForItem(item)
+                            playlistManager.resetLoadedItems(item)
                             items = mutableListOf(item)
                             currentMediaItemIndex = 0
                             newPlayer.setMediaItems(
@@ -414,7 +430,7 @@ constructor(
                                 item.playbackPosition,
                             )
                             newPlayer.prepare()
-                            newPlayer.play()
+                            newPlayer.playWhenReady = playWhenReady && !isPausedInBackground
                             return@launch
                         }
 

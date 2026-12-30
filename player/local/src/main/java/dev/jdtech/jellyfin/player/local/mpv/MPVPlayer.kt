@@ -55,7 +55,7 @@ private constructor(
     private val seekBackIncrement: Long,
     private val seekForwardIncrement: Long,
     private val pauseAtEndOfMediaItems: Boolean,
-    videoOutput: String,
+    private val videoOutput: String,
     audioOutput: String,
     hwDec: String,
 ) : BasePlayer(), MPVLib.EventObserver, AudioManager.OnAudioFocusChangeListener {
@@ -385,6 +385,7 @@ private constructor(
     private var released: Boolean = false
     private var currentSurfaceView: SurfaceView? = null
     private var currentSurfaceSize: Size = Size.UNKNOWN
+    private var surfaceAttached: Boolean = false
     private var isSeekable: Boolean = false
     private var currentMediaItemIndex: Int = 0
     private var currentPositionMs: Long? = null
@@ -1171,10 +1172,12 @@ private constructor(
             AudioManagerCompat.abandonAudioFocusRequest(audioManager, audioFocusRequest)
         }
         resetInternalState()
-        released = true
-        // Remove the surface callbacks before destroying mpv.
+        // Remove the surface callbacks and detach synchronously before destroying mpv so another
+        // backend (e.g. ExoPlayer) can safely bind to the same SurfaceView.
         currentSurfaceView?.holder?.removeCallback(surfaceHolder)
+        detachCurrentSurface()
         currentSurfaceView = null
+        released = true
         // Pure Java: removes this from the observer list, no libmpv call.
         mpvLib.removeObserver(this)
         // destroy() waits for mpv's core to quit, and a core stuck on a wedged decoder or a dead
@@ -1408,9 +1411,16 @@ private constructor(
      * @param surfaceView The surface view.
      */
     override fun setVideoSurfaceView(surfaceView: SurfaceView?) {
+        if (surfaceView === currentSurfaceView) return
         currentSurfaceView?.holder?.removeCallback(surfaceHolder)
+        detachCurrentSurface()
         currentSurfaceView = surfaceView
-        surfaceView?.holder?.addCallback(surfaceHolder)
+        surfaceView?.holder?.let { holder ->
+            holder.addCallback(surfaceHolder)
+            if (holder.surface?.isValid == true) {
+                attachSurface(holder)
+            }
+        }
     }
 
     /**
@@ -1422,6 +1432,7 @@ private constructor(
     override fun clearVideoSurfaceView(surfaceView: SurfaceView?) {
         if (surfaceView === currentSurfaceView) {
             surfaceView?.holder?.removeCallback(surfaceHolder)
+            detachCurrentSurface()
             currentSurfaceView = null
         }
     }
@@ -1577,6 +1588,37 @@ private constructor(
         }
     }
 
+    private fun attachSurface(holder: SurfaceHolder) {
+        if (released || surfaceAttached) return
+        val surface = holder.surface
+        if (surface == null || !surface.isValid) return
+        surfaceAttached = true
+        mpv.attachSurface(surface)
+        mpv.setOptionString("force-window", "yes")
+        mpv.setOptionString("vo", videoOutput)
+        val frame = holder.surfaceFrame
+        val width = frame.width().takeIf { it > 0 } ?: currentSurfaceView?.width ?: 0
+        val height = frame.height().takeIf { it > 0 } ?: currentSurfaceView?.height ?: 0
+        if (width > 0 && height > 0) {
+            currentSurfaceSize = Size(width, height)
+            mpv.setPropertyString("android-surface-size", "${width}x$height")
+        }
+    }
+
+    private fun detachCurrentSurface() {
+        if (!surfaceAttached) return
+        surfaceAttached = false
+        mpv.setOptionString("vo", "null")
+        mpv.setOptionString("force-window", "no")
+        mpv.detachSurface()
+        // The surface goes away when this returns, so wait for mpv to let go of it, but not into
+        // an ANR when mpv's core is stuck. If it is, mpv detaches when it gets to it; until then
+        // it renders into a surface that is gone, which fails without harm.
+        if (!calls.runBounded(SURFACE_DETACH_TIMEOUT_MS) {}) {
+            Timber.w("mpv did not detach the surface within $SURFACE_DETACH_TIMEOUT_MS ms")
+        }
+    }
+
     private val surfaceHolder: SurfaceHolder.Callback =
         object : SurfaceHolder.Callback {
             /**
@@ -1588,9 +1630,7 @@ private constructor(
              * @param holder The SurfaceHolder whose surface is being created.
              */
             override fun surfaceCreated(holder: SurfaceHolder) {
-                mpv.attachSurface(holder.surface)
-                mpv.setOptionString("force-window", "yes")
-                mpv.setOptionString("vo", videoOutput)
+                attachSurface(holder)
             }
 
             /**
@@ -1622,16 +1662,7 @@ private constructor(
              * @param holder The SurfaceHolder whose surface is being destroyed.
              */
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                mpv.setOptionString("vo", "null")
-                mpv.setOptionString("force-window", "no")
-                mpv.detachSurface()
-                // The surface goes away when this returns, so wait for mpv to let go of it, but
-                // not into an ANR when mpv's core is stuck. If it is, mpv detaches when it gets
-                // to it; until then it renders into a surface that is gone, which fails without
-                // harm.
-                if (!calls.runBounded(SURFACE_DETACH_TIMEOUT_MS) {}) {
-                    Timber.w("mpv did not detach the surface within $SURFACE_DETACH_TIMEOUT_MS ms")
-                }
+                detachCurrentSurface()
             }
         }
 

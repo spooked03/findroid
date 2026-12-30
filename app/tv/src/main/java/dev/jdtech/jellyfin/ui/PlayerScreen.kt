@@ -83,14 +83,14 @@ fun PlayerScreen(
     }
 
     var lifecycle by remember { mutableStateOf(Lifecycle.Event.ON_CREATE) }
-    var mediaSession by remember { mutableStateOf<MediaSession?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, player) {
+        var mediaSession: MediaSession? = null
         val observer = LifecycleEventObserver { _, event ->
             lifecycle = event
 
             // Handle creation and release of media session
-            when (lifecycle) {
+            when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     println("ON_STOP")
                     mediaSession?.release()
@@ -99,18 +99,24 @@ fun PlayerScreen(
 
                 Lifecycle.Event.ON_START -> {
                     println("ON_START")
-                    mediaSession?.release()
-                    mediaSession = player?.let { MediaSession.Builder(context, it).build() }
+                    if (mediaSession?.player !== player) {
+                        mediaSession?.release()
+                        mediaSession = player?.let { MediaSession.Builder(context, it).build() }
+                    }
+                }
+
+                Lifecycle.Event.ON_PAUSE -> {
+                    viewModel.isPausedInBackground = true
+                }
+
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.isPausedInBackground = false
                 }
 
                 else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycle == Lifecycle.Event.ON_START || lifecycle == Lifecycle.Event.ON_RESUME) {
-            mediaSession?.release()
-            mediaSession = player?.let { MediaSession.Builder(context, it).build() }
-        }
 
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
