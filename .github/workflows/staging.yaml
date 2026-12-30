@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   assemble-staging:
@@ -133,3 +133,31 @@ jobs:
           name: tv-libre-x86-staging.apk
           path: ./app/tv/build/outputs/apk/libre/staging/tv-libre-x86-staging.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.check_secrets.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APP_NAME="$(sed -n 's/.*const val APP_NAME = "\([^"]*\)".*/\1/p' buildSrc/src/main/kotlin/Versions.kt)"
+          TAG="v${APP_NAME:-0.0.0}-staging.${{ github.run_number }}"
+          APKS=(
+            ./app/phone/build/outputs/apk/libre/staging/phone-libre-arm64-v8a-staging.apk
+            ./app/phone/build/outputs/apk/libre/staging/phone-libre-armeabi-v7a-staging.apk
+            ./app/phone/build/outputs/apk/libre/staging/phone-libre-x86_64-staging.apk
+            ./app/phone/build/outputs/apk/libre/staging/phone-libre-x86-staging.apk
+            ./app/tv/build/outputs/apk/libre/staging/tv-libre-arm64-v8a-staging.apk
+            ./app/tv/build/outputs/apk/libre/staging/tv-libre-armeabi-v7a-staging.apk
+            ./app/tv/build/outputs/apk/libre/staging/tv-libre-x86_64-staging.apk
+            ./app/tv/build/outputs/apk/libre/staging/tv-libre-x86-staging.apk
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "${APKS[@]}"
+          else
+            gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "Findroid $TAG" \
+              --prerelease \
+              --generate-notes \
+              "${APKS[@]}"
+          fi
