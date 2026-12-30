@@ -10,10 +10,15 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   assemble-staging:
     name: Assemble Staging
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - name: Check signing secrets
         id: check_secrets
@@ -50,8 +55,8 @@ jobs:
         env:
           STAGING_KEYSTORE_BASE64: ${{ secrets.STAGING_KEYSTORE_BASE64 }}
         run: |
+          umask 077
           printf '%s' "$STAGING_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$RUNNER_TEMP/staging.jks"
-          chmod 600 "$RUNNER_TEMP/staging.jks"
 
       - name: Build signed staging APK with Gradle
         if: steps.check_secrets.outputs.configured == 'true'
@@ -61,6 +66,8 @@ jobs:
           STAGING_KEY_PASSWORD: ${{ secrets.STAGING_KEY_PASSWORD }}
         run: |
           ./gradlew :app:phone:assembleLibreStaging \
+            --parallel \
+            --build-cache \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/staging.jks" \
             -Pandroid.injected.signing.store.password="$STAGING_KEYSTORE_PASSWORD" \
             -Pandroid.injected.signing.key.alias="$STAGING_KEY_ALIAS" \
@@ -76,14 +83,16 @@ jobs:
         with:
           name: phone-libre-arm64-v8a-staging.apk
           path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-arm64-v8a-staging.apk
+          retention-days: 14
           if-no-files-found: error
 
       - name: Publish GitHub Release
         if: steps.check_secrets.outputs.configured == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          APP_NAME="$(sed -n 's/.*const val APP_NAME = "\([^"]*\)".*/\1/p' buildSrc/src/main/kotlin/Versions.kt)"
+          APP_NAME="$(sed -n 's/.*const val APP_NAME = "\([^"]*\)".*/\1/p' buildSrc/src/main/kotlin/Versions.kt | head -n 1)"
           TAG="v${APP_NAME:-0.0.0}-staging.${{ github.run_number }}"
           APK="./app/phone/build/outputs/apk/libre/staging/phone-libre-arm64-v8a-staging.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
