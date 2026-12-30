@@ -71,6 +71,7 @@ fun PlayerScreen(
     val viewModel = hiltViewModel<PlayerViewModel>()
 
     val uiState by viewModel.uiState.collectAsState()
+    val player by viewModel.playerFlow.collectAsState()
 
     val context = LocalContext.current
     val currentView = LocalView.current
@@ -84,7 +85,7 @@ fun PlayerScreen(
     var lifecycle by remember { mutableStateOf(Lifecycle.Event.ON_CREATE) }
     var mediaSession by remember { mutableStateOf<MediaSession?>(null) }
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, player) {
         val observer = LifecycleEventObserver { _, event ->
             lifecycle = event
 
@@ -93,30 +94,40 @@ fun PlayerScreen(
                 Lifecycle.Event.ON_STOP -> {
                     println("ON_STOP")
                     mediaSession?.release()
+                    mediaSession = null
                 }
 
                 Lifecycle.Event.ON_START -> {
                     println("ON_START")
-                    mediaSession = MediaSession.Builder(context, viewModel.player).build()
+                    mediaSession?.release()
+                    mediaSession = player?.let { MediaSession.Builder(context, it).build() }
                 }
 
                 else -> {}
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycle == Lifecycle.Event.ON_START || lifecycle == Lifecycle.Event.ON_RESUME) {
+            mediaSession?.release()
+            mediaSession = player?.let { MediaSession.Builder(context, it).build() }
+        }
 
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mediaSession?.release()
+            mediaSession = null
+        }
     }
 
     val videoPlayerState = rememberVideoPlayerState()
 
     var currentPosition by remember { mutableLongStateOf(0L) }
-    var isPlaying by remember { mutableStateOf(viewModel.player.isPlaying) }
-    LaunchedEffect(Unit) {
+    var isPlaying by remember { mutableStateOf(player?.isPlaying == true) }
+    LaunchedEffect(player) {
         while (true) {
             delay(300)
-            currentPosition = viewModel.player.currentPosition
-            isPlaying = viewModel.player.isPlaying
+            currentPosition = player?.currentPosition ?: 0L
+            isPlaying = player?.isPlaying == true
         }
     }
 
@@ -169,13 +180,13 @@ fun PlayerScreen(
 
     Box(
         modifier =
-            Modifier.dPadEvents(exoPlayer = viewModel.player, videoPlayerState = videoPlayerState)
+            Modifier.dPadEvents(exoPlayer = player, videoPlayerState = videoPlayerState)
                 .focusable(),
     ) {
         AndroidView(
             factory = { context ->
                 PlayerView(context).also { playerView ->
-                    playerView.player = viewModel.player
+                    playerView.player = player
                     playerView.useController = false
                     viewModel.initializePlayer(
                         itemId = itemId,
@@ -188,6 +199,9 @@ fun PlayerScreen(
                 }
             },
             update = {
+                if (it.player !== player) {
+                    it.player = player
+                }
                 when (lifecycle) {
                     Lifecycle.Event.ON_PAUSE -> {
                         it.onPause()
@@ -204,23 +218,25 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
         val focusRequester = remember { FocusRequester() }
-        VideoPlayerOverlay(
-            modifier = Modifier.align(Alignment.BottomCenter),
-            focusRequester = focusRequester,
-            state = videoPlayerState,
-            isPlaying = isPlaying,
-            controls = {
-                VideoPlayerControls(
-                    title = uiState.currentItemTitle,
-                    isPlaying = isPlaying,
-                    contentCurrentPosition = currentPosition,
-                    player = viewModel.player,
-                    state = videoPlayerState,
-                    focusRequester = focusRequester,
-                    // navigator = navigator,
-                )
-            },
-        )
+        player?.let { activePlayer ->
+            VideoPlayerOverlay(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                focusRequester = focusRequester,
+                state = videoPlayerState,
+                isPlaying = isPlaying,
+                controls = {
+                    VideoPlayerControls(
+                        title = uiState.currentItemTitle,
+                        isPlaying = isPlaying,
+                        contentCurrentPosition = currentPosition,
+                        player = activePlayer,
+                        state = videoPlayerState,
+                        focusRequester = focusRequester,
+                        // navigator = navigator,
+                    )
+                },
+            )
+        }
     }
 }
 
@@ -311,14 +327,14 @@ private fun SkipButton(
     }
 }
 
-private fun Modifier.dPadEvents(exoPlayer: Player, videoPlayerState: VideoPlayerState): Modifier =
+private fun Modifier.dPadEvents(exoPlayer: Player?, videoPlayerState: VideoPlayerState): Modifier =
     this.handleDPadKeyEvents(
         onLeft = {},
         onRight = {},
         onUp = {},
         onDown = {},
         onEnter = {
-            exoPlayer.pause()
+            exoPlayer?.pause()
             videoPlayerState.showControls()
         },
     )

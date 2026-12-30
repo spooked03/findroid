@@ -17,7 +17,7 @@ import timber.log.Timber
 class PreviewScrubListener(
     private val scrubbingPreview: ImageView,
     private val timeBarView: View,
-    private val player: Player,
+    private val playerProvider: () -> Player?,
 ) : TimeBar.OnScrubListener {
     var currentTrickplay: Trickplay? = null
     private val roundedCorners = RoundedCornersTransformation(10f)
@@ -43,7 +43,9 @@ class PreviewScrubListener(
 
             val parent = scrubbingPreview.parent as ViewGroup
 
-            val offset = position.toFloat() / player.duration
+            val duration = playerProvider()?.duration ?: return
+            if (duration <= 0L) return
+            val offset = position.toFloat() / duration
             val minX = scrubbingPreview.left
             val maxX = parent.width - parent.paddingRight
 

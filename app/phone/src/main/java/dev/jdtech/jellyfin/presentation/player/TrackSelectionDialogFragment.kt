@@ -25,7 +25,9 @@ class TrackSelectionDialogFragment(
                 else -> throw IllegalStateException("TrackType must be AUDIO or TEXT")
             }
         val tracksGroups =
-            viewModel.player.currentTracks.groups.filter { it.type == type && it.isSupported }
+            viewModel.player?.currentTracks?.groups
+                ?.filter { it.type == type && it.isSupported }
+                .orEmpty()
         return activity?.let { activity ->
             val builder = MaterialAlertDialogBuilder(activity)
             builder.setTitle(getString(titleResource)).setSingleChoiceItems(

@@ -142,6 +142,13 @@ class PlayerActivity : BasePlayerActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
+                    viewModel.playerFlow.collect { player ->
+                        binding.playerView.player = player
+                        updateMediaSession(player)
+                    }
+                }
+
+                launch {
                     viewModel.uiState.collect { uiState ->
                         Timber.d("$uiState")
                         uiState.apply {
@@ -319,7 +326,8 @@ class PlayerActivity : BasePlayerActivity() {
 
         if (appPreferences.getValue(appPreferences.playerTrickplay)) {
             val imagePreview = binding.playerView.findViewById<ImageView>(R.id.image_preview)
-            previewScrubListener = PreviewScrubListener(imagePreview, timeBar, viewModel.player)
+            previewScrubListener =
+                PreviewScrubListener(imagePreview, timeBar) { viewModel.player }
 
             timeBar.addListener(previewScrubListener!!)
         }
@@ -352,7 +360,7 @@ class PlayerActivity : BasePlayerActivity() {
         if (
             Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
                 appPreferences.getValue(appPreferences.playerPipGesture) &&
-                viewModel.player.isPlaying &&
+                viewModel.player?.isPlaying == true &&
                 !isControlsLocked
         ) {
             pictureInPicture()
@@ -361,7 +369,7 @@ class PlayerActivity : BasePlayerActivity() {
 
     private fun finishPlayback() {
         try {
-            viewModel.player.clearVideoSurfaceView(
+            viewModel.player?.clearVideoSurfaceView(
                 binding.playerView.videoSurfaceView as SurfaceView,
             )
         } catch (e: Exception) {
@@ -372,7 +380,7 @@ class PlayerActivity : BasePlayerActivity() {
     }
 
     private fun pipParams(
-        enableAutoEnter: Boolean = viewModel.player.isPlaying,
+        enableAutoEnter: Boolean = viewModel.player?.isPlaying == true,
     ): PictureInPictureParams {
         val displayAspectRatio = Rational(binding.playerView.width, binding.playerView.height)
 

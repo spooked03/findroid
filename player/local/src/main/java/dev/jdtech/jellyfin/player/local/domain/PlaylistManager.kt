@@ -18,6 +18,7 @@ import javax.inject.Inject
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.MediaStreamType
+import org.jellyfin.sdk.model.api.VideoRangeType
 import timber.log.Timber
 
 class PlaylistManager @Inject internal constructor(private val repository: JellyfinRepository) {
@@ -250,6 +251,12 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                 }
                 else -> null
             }
+        val videoStream =
+            mediaSource.mediaStreams.firstOrNull { it.type == MediaStreamType.VIDEO }
+        val isHdr =
+            videoStream?.videoRangeType != null &&
+                videoStream.videoRangeType != VideoRangeType.UNKNOWN &&
+                videoStream.videoRangeType != VideoRangeType.SDR
         return PlayerItem(
             name = name,
             itemId = id,
@@ -262,6 +269,9 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
             externalSubtitles = externalSubtitles,
             chapters = chapters.toPlayerChapters(),
             trickplayInfo = trickplayInfo,
+            videoWidth = videoStream?.width,
+            videoHeight = videoStream?.height,
+            isHdr = isHdr,
         )
     }
 

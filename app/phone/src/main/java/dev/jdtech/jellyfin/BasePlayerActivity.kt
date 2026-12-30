@@ -8,6 +8,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.updatePadding
+import androidx.media3.common.Player
 import androidx.media3.session.MediaSession
 import dev.jdtech.jellyfin.player.local.presentation.PlayerViewModel
 
@@ -15,7 +16,7 @@ abstract class BasePlayerActivity : AppCompatActivity() {
 
     abstract val viewModel: PlayerViewModel
 
-    private lateinit var mediaSession: MediaSession
+    private var mediaSession: MediaSession? = null
     private var wasPip: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -26,7 +27,13 @@ abstract class BasePlayerActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
 
-        mediaSession = MediaSession.Builder(this, viewModel.player).build()
+        updateMediaSession(viewModel.player)
+    }
+
+    protected fun updateMediaSession(player: Player?) {
+        if (mediaSession?.player === player) return
+        mediaSession?.release()
+        mediaSession = player?.let { MediaSession.Builder(this, it).build() }
     }
 
     override fun onResume() {
@@ -35,7 +42,7 @@ abstract class BasePlayerActivity : AppCompatActivity() {
         if (wasPip) {
             wasPip = false
         } else {
-            viewModel.player.playWhenReady = viewModel.playWhenReady
+            viewModel.player?.playWhenReady = viewModel.playWhenReady
         }
         hideSystemUI()
     }
@@ -46,8 +53,10 @@ abstract class BasePlayerActivity : AppCompatActivity() {
         if (isInPictureInPictureMode) {
             wasPip = true
         } else {
-            viewModel.playWhenReady = viewModel.player.playWhenReady
-            viewModel.player.playWhenReady = false
+            viewModel.player?.let { player ->
+                viewModel.playWhenReady = player.playWhenReady
+                player.playWhenReady = false
+            }
             viewModel.updatePlaybackProgress()
         }
     }
@@ -55,7 +64,8 @@ abstract class BasePlayerActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
 
-        mediaSession.release()
+        mediaSession?.release()
+        mediaSession = null
 
         if (wasPip) {
             finish()
