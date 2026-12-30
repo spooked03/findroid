@@ -8,12 +8,17 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   assemble-staging:
     name: Assemble Staging
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - name: Check signing secrets
         id: check_secrets
@@ -50,17 +55,19 @@ jobs:
         env:
           STAGING_KEYSTORE_BASE64: ${{ secrets.STAGING_KEYSTORE_BASE64 }}
         run: |
+          umask 077
           printf '%s' "$STAGING_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$RUNNER_TEMP/staging.jks"
-          chmod 600 "$RUNNER_TEMP/staging.jks"
 
-      - name: Build signed staging APKs with Gradle
+      - name: Build signed staging APK with Gradle
         if: steps.check_secrets.outputs.configured == 'true'
         env:
           STAGING_KEYSTORE_PASSWORD: ${{ secrets.STAGING_KEYSTORE_PASSWORD }}
           STAGING_KEY_ALIAS: ${{ secrets.STAGING_KEY_ALIAS }}
           STAGING_KEY_PASSWORD: ${{ secrets.STAGING_KEY_PASSWORD }}
         run: |
-          ./gradlew assembleStaging \
+          ./gradlew :app:phone:assembleLibreStaging \
+            --parallel \
+            --build-cache \
             -Pandroid.injected.signing.store.file="$RUNNER_TEMP/staging.jks" \
             -Pandroid.injected.signing.store.password="$STAGING_KEYSTORE_PASSWORD" \
             -Pandroid.injected.signing.key.alias="$STAGING_KEY_ALIAS" \
@@ -76,60 +83,25 @@ jobs:
         with:
           name: phone-libre-arm64-v8a-staging.apk
           path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-arm64-v8a-staging.apk
+          retention-days: 14
           if-no-files-found: error
 
-      - name: Upload artifact phone-libre-armeabi-v7a-staging.apk
+      - name: Publish GitHub Release
         if: steps.check_secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: phone-libre-armeabi-v7a-staging.apk
-          path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-armeabi-v7a-staging.apk
-          if-no-files-found: error
-
-      - name: Upload artifact phone-libre-x86_64-staging.apk
-        if: steps.check_secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: phone-libre-x86_64-staging.apk
-          path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-x86_64-staging.apk
-          if-no-files-found: error
-
-      - name: Upload artifact phone-libre-x86-staging.apk
-        if: steps.check_secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: phone-libre-x86-staging.apk
-          path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-x86-staging.apk
-          if-no-files-found: error
-
-      - name: Upload artifact tv-libre-arm64-v8a-staging.apk
-        if: steps.check_secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: tv-libre-arm64-v8a-staging.apk
-          path: ./app/tv/build/outputs/apk/libre/staging/tv-libre-arm64-v8a-staging.apk
-          if-no-files-found: error
-
-      - name: Upload artifact tv-libre-armeabi-v7a-staging.apk
-        if: steps.check_secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: tv-libre-armeabi-v7a-staging.apk
-          path: ./app/tv/build/outputs/apk/libre/staging/tv-libre-armeabi-v7a-staging.apk
-          if-no-files-found: error
-
-      - name: Upload artifact tv-libre-x86_64-staging.apk
-        if: steps.check_secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: tv-libre-x86_64-staging.apk
-          path: ./app/tv/build/outputs/apk/libre/staging/tv-libre-x86_64-staging.apk
-          if-no-files-found: error
-
-      - name: Upload artifact tv-libre-x86-staging.apk
-        if: steps.check_secrets.outputs.configured == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: tv-libre-x86-staging.apk
-          path: ./app/tv/build/outputs/apk/libre/staging/tv-libre-x86-staging.apk
-          if-no-files-found: error
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          APP_NAME="$(sed -n 's/.*const val APP_NAME = "\([^"]*\)".*/\1/p' buildSrc/src/main/kotlin/Versions.kt | head -n 1)"
+          TAG="v${APP_NAME:-0.0.0}-staging.${{ github.run_number }}"
+          APK="./app/phone/build/outputs/apk/libre/staging/phone-libre-arm64-v8a-staging.apk"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" --clobber "$APK"
+          else
+            gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "Findroid $TAG" \
+              --prerelease \
+              --generate-notes \
+              "$APK"
+          fi
