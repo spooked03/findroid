@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SheetValue
@@ -20,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.semantics
@@ -105,10 +107,30 @@ private fun HomeScreenLayout(state: HomeState, onAction: (HomeAction) -> Unit) {
         )
     var showServerSelectionBottomSheet by remember { mutableStateOf(false) }
 
+    val lazyListState = rememberLazyListState()
+    val firstItemId =
+        state.suggestionsSection?.id
+            ?: state.resumeSection?.id
+            ?: state.nextUpSection?.id
+            ?: state.views.firstOrNull()?.id
+    var previousFirstItemId by remember { mutableStateOf(firstItemId) }
+    val wasAtTop = Snapshot.withoutReadObservation {
+        lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset == 0
+    }
+
+    LaunchedEffect(firstItemId) {
+        val previousId = previousFirstItemId
+        previousFirstItemId = firstItemId
+        if (previousId != null && firstItemId != null && previousId != firstItemId && wasAtTop) {
+            lazyListState.scrollToItem(0)
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize().semantics { isTraversalGroup = true }) {
         PullToRefreshBox(isRefreshing = false, onRefresh = { onAction(HomeAction.OnRetryClick) }) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().semantics { traversalIndex = 1f },
+                state = lazyListState,
                 contentPadding = PaddingValues(top = contentPaddingTop, bottom = paddingBottom),
                 verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacings.medium),
             ) {

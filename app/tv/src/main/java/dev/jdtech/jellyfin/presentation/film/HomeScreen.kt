@@ -6,9 +6,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -68,9 +73,28 @@ fun HomeScreen(
 @Composable
 private fun HomeScreenLayout(state: HomeState, onAction: (HomeAction) -> Unit) {
     val itemsPadding = PaddingValues(horizontal = MaterialTheme.spacings.large)
+    val lazyListState = rememberLazyListState()
+    val firstItemId =
+        state.suggestionsSection?.id
+            ?: state.resumeSection?.id
+            ?: state.nextUpSection?.id
+            ?: state.views.firstOrNull()?.id
+    var previousFirstItemId by remember { mutableStateOf(firstItemId) }
+    val wasAtTop = Snapshot.withoutReadObservation {
+        lazyListState.firstVisibleItemIndex == 0 && lazyListState.firstVisibleItemScrollOffset == 0
+    }
+
+    LaunchedEffect(firstItemId) {
+        val previousId = previousFirstItemId
+        previousFirstItemId = firstItemId
+        if (previousId != null && firstItemId != null && previousId != firstItemId && wasAtTop) {
+            lazyListState.scrollToItem(0)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
+        state = lazyListState,
         contentPadding =
             PaddingValues(
                 top = MaterialTheme.spacings.extraSmall,
