@@ -51,6 +51,7 @@ class TrackSelectionStore @Inject constructor(@ApplicationContext context: Conte
         selection: RememberedTrackSelection,
     ) {
         val preferenceKey = preferenceKey(scopeKey, trackType) ?: return
+        val now = System.currentTimeMillis()
         val json =
             JSONObject().apply {
                 put(KEY_DISABLED, selection.disabled)
@@ -61,8 +62,31 @@ class TrackSelectionStore @Inject constructor(@ApplicationContext context: Conte
                 selection.trackIndex?.let { put(KEY_TRACK_INDEX, it) }
                 put(KEY_IS_EXTERNAL, selection.isExternal)
                 put(KEY_IS_FORCED, selection.isForced)
+                put(KEY_UPDATED_AT, now)
             }
-        sharedPreferences.edit().putString(preferenceKey, json.toString()).apply()
+        val editor = sharedPreferences.edit().putString(preferenceKey, json.toString())
+        val allEntries = sharedPreferences.all
+        if (allEntries.size >= MAX_ENTRIES && !allEntries.containsKey(preferenceKey)) {
+            val overflow = allEntries.size - MAX_ENTRIES + 1
+            allEntries.entries
+                .asSequence()
+                .filter { it.key != preferenceKey }
+                .map { (key, value) ->
+                    val updatedAt =
+                        (value as? String)?.let { raw ->
+                            try {
+                                JSONObject(raw).optLong(KEY_UPDATED_AT, 0L)
+                            } catch (_: JSONException) {
+                                0L
+                            }
+                        } ?: 0L
+                    key to updatedAt
+                }
+                .sortedBy { it.second }
+                .take(overflow)
+                .forEach { (key, _) -> editor.remove(key) }
+        }
+        editor.apply()
     }
 
     private fun preferenceKey(scopeKey: String, trackType: @C.TrackType Int): String? {
@@ -75,6 +99,7 @@ class TrackSelectionStore @Inject constructor(@ApplicationContext context: Conte
 
     companion object {
         private const val PREFS_NAME = "track_selection_preferences"
+        private const val MAX_ENTRIES = 500
         private const val KEY_DISABLED = "disabled"
         private const val KEY_LANGUAGE = "language"
         private const val KEY_LABEL = "label"
@@ -83,6 +108,7 @@ class TrackSelectionStore @Inject constructor(@ApplicationContext context: Conte
         private const val KEY_TRACK_INDEX = "trackIndex"
         private const val KEY_IS_EXTERNAL = "isExternal"
         private const val KEY_IS_FORCED = "isForced"
+        private const val KEY_UPDATED_AT = "updatedAt"
 
         private fun JSONObject.optNullableString(name: String): String? {
             return if (has(name) && !isNull(name)) {

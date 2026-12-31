@@ -37,6 +37,7 @@ import java.util.UUID
 import kotlin.Exception
 import kotlin.math.ceil
 import kotlinx.coroutines.coroutineScope
+import org.jellyfin.sdk.model.api.MediaStreamType
 import timber.log.Timber
 
 class DownloaderImpl(
@@ -138,6 +139,14 @@ class DownloaderImpl(
             database.insertSource(sourceDto.copy(downloadId = downloadId))
             database.insertUserData(item.toFindroidUserDataDto(jellyfinRepository.getUserId()))
 
+            source.mediaStreams
+                .firstOrNull { it.type == MediaStreamType.VIDEO }
+                ?.let { videoStream ->
+                    database.insertMediaStream(
+                        videoStream.toFindroidMediaStreamDto(UUID.randomUUID(), source.id, ""),
+                    )
+                }
+
             downloadExternalMediaStreams(item, source, storageIndex)
 
             segments.forEach { database.insertSegment(it.toFindroidSegmentsDto(item.id)) }
@@ -200,7 +209,9 @@ class DownloaderImpl(
 
         val mediaStreams = database.getMediaStreamsBySourceId(source.id)
         for (mediaStream in mediaStreams) {
-            File(mediaStream.path).delete()
+            if (mediaStream.path.isNotBlank()) {
+                File(mediaStream.path).delete()
+            }
         }
         database.deleteMediaStreamsBySourceId(source.id)
 
