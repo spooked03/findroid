@@ -15,44 +15,6 @@
         <item>exoplayer</item>
         <item>mpv</item>
     </string-array>
-    <string-array name="transcode_codecs">
-        <item>@string/transcode_codec_auto</item>
-        <item>@string/transcode_codec_h264</item>
-        <item>@string/transcode_codec_hevc</item>
-    </string-array>
-    <string-array name="transcode_codecs_values">
-        <item>auto</item>
-        <item>h264</item>
-        <item>hevc</item>
-    </string-array>
-    <string-array name="max_bitrates">
-        <item>@string/max_bitrate_auto</item>
-        <item>@string/max_bitrate_40</item>
-        <item>@string/max_bitrate_20</item>
-        <item>@string/max_bitrate_15</item>
-        <item>@string/max_bitrate_10</item>
-        <item>@string/max_bitrate_8</item>
-        <item>@string/max_bitrate_4</item>
-    </string-array>
-    <string-array name="max_bitrates_values">
-        <item>0</item>
-        <item>40000000</item>
-        <item>20000000</item>
-        <item>15000000</item>
-        <item>10000000</item>
-        <item>8000000</item>
-        <item>4000000</item>
-    </string-array>
-    <string-array name="max_resolutions">
-        <item>@string/max_resolution_auto</item>
-        <item>@string/max_resolution_1080</item>
-        <item>@string/max_resolution_720</item>
-    </string-array>
-    <string-array name="max_resolutions_values">
-        <item>auto</item>
-        <item>1080</item>
-        <item>720</item>
-    </string-array>
     <string-array name="mpv_hwdec">
         <item>no</item>
         <item>mediacodec</item>

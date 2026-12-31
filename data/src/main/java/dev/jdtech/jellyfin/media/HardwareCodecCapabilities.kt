@@ -9,7 +9,7 @@ import timber.log.Timber
 
 /**
  * Inspects Android [MediaCodecList] to determine the device's real hardware video decoder ceilings
- * (max resolution, framerate support, and 10-bit / HDR10 profile support).
+ * (max resolution and 10-bit / HDR10 profile support).
  *
  * Results are queried once and cached for the process lifetime because hardware codecs do not
  * change at runtime.
@@ -77,7 +77,6 @@ object HardwareCodecCapabilities {
         val rawMaxHeight: Int,
         val supports10Bit: Boolean,
         val supportsHdr10: Boolean,
-        val videoCapabilities: MediaCodecInfo.VideoCapabilities,
     )
 
     data class VideoCodecCapability(
@@ -90,13 +89,6 @@ object HardwareCodecCapabilities {
         val supportsHdr10: Boolean,
     )
 
-    data class VideoSupportResult(
-        val supported: Boolean,
-        val decoderName: String? = null,
-        val codecCapability: VideoCodecCapability? = null,
-        val reason: String,
-    )
-
     private val cachedCapabilities: Map<String, VideoCodecCapability> by lazy {
         queryHardwareCapabilities()
     }
@@ -105,120 +97,6 @@ object HardwareCodecCapabilities {
      * Returns detected hardware decoder capabilities keyed by Jellyfin codec name (e.g. "hevc").
      */
     fun getCapabilities(): Map<String, VideoCodecCapability> = cachedCapabilities
-
-    /** Maps Jellyfin video codec strings to the canonical codec key used in [getCapabilities]. */
-    fun normalizeCodec(codec: String?): String? {
-        return when (codec?.trim()?.lowercase()) {
-            "hevc",
-            "h265",
-            "hev1",
-            "hvc1" -> "hevc"
-            "h264",
-            "avc",
-            "avc1" -> "h264"
-            "vp9",
-            "vp09" -> "vp9"
-            "av1",
-            "av01" -> "av1"
-            null,
-            "" -> null
-            else -> codec.trim().lowercase()
-        }
-    }
-
-    /**
-     * Checks whether a hardware video decoder on this device supports playing a stream with the
-     * given [codec], [width], [height], [frameRate], and optional [bitDepth].
-     */
-    fun checkVideoSupport(
-        codec: String?,
-        width: Int?,
-        height: Int?,
-        frameRate: Float?,
-        bitDepth: Int? = null,
-    ): VideoSupportResult {
-        val normalizedCodec = normalizeCodec(codec)
-        if (normalizedCodec == null) {
-            return VideoSupportResult(
-                supported = true,
-                reason = "unknown video codec; skipping hardware decoder check",
-            )
-        }
-
-        val isTracked = TRACKED_CODECS.any { it.first == normalizedCodec }
-        if (!isTracked) {
-            return VideoSupportResult(
-                supported = true,
-                reason = "codec '$normalizedCodec' is not tracked by hardware ceiling check",
-            )
-        }
-
-        val codecCap = cachedCapabilities[normalizedCodec]
-        if (codecCap == null || codecCap.decoders.isEmpty()) {
-            return VideoSupportResult(
-                supported = false,
-                reason = "no hardware decoder found for codec '$normalizedCodec'",
-            )
-        }
-
-        if (width == null || height == null || width <= 0 || height <= 0) {
-            if (bitDepth != null && bitDepth >= 10 && !codecCap.supports10Bit) {
-                return VideoSupportResult(
-                    supported = false,
-                    decoderName = codecCap.decoders.first().name,
-                    codecCapability = codecCap,
-                    reason =
-                        "hardware decoder(s) ${codecCap.decoders.joinToString { it.name }} " +
-                            "do not support ${bitDepth}-bit $normalizedCodec",
-                )
-            }
-            return VideoSupportResult(
-                supported = true,
-                decoderName = codecCap.decoders.first().name,
-                codecCapability = codecCap,
-                reason = "missing video dimensions (${width}x${height}); assuming supported",
-            )
-        }
-
-        val validFrameRate = frameRate?.takeIf { it > 0f }
-        for (decoder in codecCap.decoders) {
-            val bitDepthOk = bitDepth == null || bitDepth < 10 || decoder.supports10Bit
-            val sizeAndRateOk =
-                if (validFrameRate != null) {
-                    decoder.videoCapabilities.areSizeAndRateSupported(
-                        width,
-                        height,
-                        validFrameRate.toDouble(),
-                    )
-                } else {
-                    decoder.videoCapabilities.isSizeSupported(width, height)
-                }
-
-            if (bitDepthOk && sizeAndRateOk) {
-                return VideoSupportResult(
-                    supported = true,
-                    decoderName = decoder.name,
-                    codecCapability = codecCap,
-                    reason =
-                        "hardware decoder ${decoder.name} supports $normalizedCodec " +
-                            "${width}x${height}@${validFrameRate ?: 0f}fps " +
-                            "(max ${decoder.maxWidth}x${decoder.maxHeight}, 10bit=${decoder.supports10Bit})",
-                )
-            }
-        }
-
-        val decoderNames = codecCap.decoders.joinToString { it.name }
-        val fpsLabel = validFrameRate?.let { "@${it}fps" } ?: ""
-        return VideoSupportResult(
-            supported = false,
-            decoderName = codecCap.decoders.firstOrNull()?.name,
-            codecCapability = codecCap,
-            reason =
-                "hardware decoder(s) [$decoderNames] (max ${codecCap.maxWidth}x${codecCap.maxHeight}, " +
-                    "10bit=${codecCap.supports10Bit}) do not support $normalizedCodec " +
-                    "${width}x${height}$fpsLabel (bitDepth=$bitDepth)",
-        )
-    }
 
     private fun queryHardwareCapabilities(): Map<String, VideoCodecCapability> {
         val codecInfos =
@@ -276,7 +154,6 @@ object HardwareCodecCapabilities {
                         rawMaxHeight = rawMaxHeight,
                         supports10Bit = supports10Bit,
                         supportsHdr10 = supportsHdr10,
-                        videoCapabilities = videoCaps,
                     )
 
                 decodersByCodec.getOrPut(jellyfinCodec) { mutableListOf() }.add(decoderInfo)

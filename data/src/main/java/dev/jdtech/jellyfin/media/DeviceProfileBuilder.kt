@@ -17,31 +17,18 @@ import org.jellyfin.sdk.model.api.TranscodingProfile
 import timber.log.Timber
 
 /**
- * Builds Jellyfin [DeviceProfile] instances for playback info requests: either the legacy static
- * direct-play-all profile or a dynamic profile derived from [HardwareCodecCapabilities] and user
- * transcoding preferences.
+ * Builds Jellyfin [DeviceProfile] instances for playback info requests: either a direct-play-all
+ * profile (used for downloads and fallback) or a dynamic profile derived from
+ * [HardwareCodecCapabilities] so unsupported videos are automatically transcoded by the server.
  */
 object DeviceProfileBuilder {
     private const val TAG = "DeviceProfileBuilder"
-
     const val DEFAULT_MAX_BITRATE = 1_000_000_000
-    const val CODEC_AUTO = "auto"
-    const val CODEC_H264 = "h264"
-    const val CODEC_HEVC = "hevc"
-    const val RESOLUTION_AUTO = "auto"
-    const val RESOLUTION_1080P = "1080"
-    const val RESOLUTION_720P = "720"
 
     private const val DIRECT_PLAY_CONTAINERS = "mkv,mp4,m4v,mov,webm,ts,mpegts,avi,flv,ogg,ogv"
     private const val DIRECT_PLAY_AUDIO_CODECS =
         "aac,mp3,mp2,ac3,eac3,flac,opus,vorbis,dts,truehd,pcm_s16le,pcm_s24le,pcm_s32le,alac"
     private const val TRANSCODE_AUDIO_CODECS = "aac,opus,ac3,eac3,mp3,flac"
-
-    data class TranscodingConfig(
-        val transcodeCodec: String = CODEC_AUTO,
-        val maxBitrate: Int = DEFAULT_MAX_BITRATE,
-        val maxResolution: String = RESOLUTION_AUTO,
-    )
 
     fun buildDirectPlayAllProfile(): DeviceProfile {
         return DeviceProfile(
@@ -60,7 +47,7 @@ object DeviceProfileBuilder {
         )
     }
 
-    fun buildDynamicProfile(config: TranscodingConfig = TranscodingConfig()): DeviceProfile {
+    fun buildDynamicProfile(): DeviceProfile {
         val capabilities = HardwareCodecCapabilities.getCapabilities()
 
         if (capabilities.isEmpty()) {
@@ -71,38 +58,19 @@ object DeviceProfileBuilder {
             return buildDirectPlayAllProfile()
         }
 
-        val effectiveBitrate = config.maxBitrate.takeIf { it > 0 } ?: DEFAULT_MAX_BITRATE
-        val resolutionCap: Pair<Int, Int>? =
-            when (config.maxResolution) {
-                RESOLUTION_1080P -> 1920 to 1080
-                RESOLUTION_720P -> 1280 to 720
-                else -> null
-            }
-
         val hwVideoCodecs = listOf("h264", "hevc", "vp9", "av1").filter { it in capabilities }
         val directPlayVideoCodecs =
             (hwVideoCodecs + listOf("vp8", "mpeg4", "mpeg2video")).distinct().joinToString(",")
-
-        val hasHwHevc = "hevc" in capabilities
-        val transcodeVideoCodecs =
-            when (config.transcodeCodec) {
-                CODEC_H264 -> "h264"
-                CODEC_HEVC -> if (hasHwHevc) "hevc" else "h264"
-                else -> if (hasHwHevc) "hevc,h264" else "h264"
-            }
+        val transcodeVideoCodecs = if ("hevc" in capabilities) "hevc,h264" else "h264"
 
         val codecProfiles =
             capabilities.values.map { cap ->
-                val maxWidth = resolutionCap?.let { minOf(cap.maxWidth, it.first) } ?: cap.maxWidth
-                val maxHeight =
-                    resolutionCap?.let { minOf(cap.maxHeight, it.second) } ?: cap.maxHeight
-
                 val conditions = buildList {
                     add(
                         ProfileCondition(
                             condition = ProfileConditionType.LESS_THAN_EQUAL,
                             property = ProfileConditionValue.WIDTH,
-                            value = maxWidth.toString(),
+                            value = cap.maxWidth.toString(),
                             isRequired = false,
                         ),
                     )
@@ -110,7 +78,7 @@ object DeviceProfileBuilder {
                         ProfileCondition(
                             condition = ProfileConditionType.LESS_THAN_EQUAL,
                             property = ProfileConditionValue.HEIGHT,
-                            value = maxHeight.toString(),
+                            value = cap.maxHeight.toString(),
                             isRequired = false,
                         ),
                     )
@@ -128,13 +96,10 @@ object DeviceProfileBuilder {
 
                 Timber.tag(TAG)
                     .i(
-                        "Dynamic CodecProfile: codec=%s maxWidth<=%d maxHeight<=%d (hwMax=%dx%d, resCap=%s) bitDepthCap=%s (decoders=%s)",
+                        "Dynamic CodecProfile: codec=%s maxWidth<=%d maxHeight<=%d bitDepthCap=%s (decoders=%s)",
                         cap.jellyfinCodec,
-                        maxWidth,
-                        maxHeight,
                         cap.maxWidth,
                         cap.maxHeight,
-                        config.maxResolution,
                         if (cap.supports10Bit) "10bit+" else "8bit",
                         cap.decoders.map { it.name },
                     )
@@ -189,19 +154,16 @@ object DeviceProfileBuilder {
 
         Timber.tag(TAG)
             .i(
-                "Built dynamic DeviceProfile: directPlayVideoCodecs=[%s] codecProfiles=%d " +
-                    "transcoding=hls/mp4/%s maxBitrate=%d maxResolution=%s",
+                "Built dynamic DeviceProfile: directPlayVideoCodecs=[%s] codecProfiles=%d transcoding=hls/mp4/%s",
                 directPlayVideoCodecs,
                 codecProfiles.size,
                 transcodeVideoCodecs,
-                effectiveBitrate,
-                config.maxResolution,
             )
 
         return DeviceProfile(
             name = "Findroid Android (Dynamic)",
-            maxStaticBitrate = effectiveBitrate,
-            maxStreamingBitrate = effectiveBitrate,
+            maxStaticBitrate = DEFAULT_MAX_BITRATE,
+            maxStreamingBitrate = DEFAULT_MAX_BITRATE,
             codecProfiles = codecProfiles,
             containerProfiles = emptyList(),
             directPlayProfiles = directPlayProfiles,
