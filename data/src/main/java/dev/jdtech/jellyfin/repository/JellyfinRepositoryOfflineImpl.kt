@@ -261,6 +261,7 @@ class JellyfinRepositoryOfflineImpl(
         mediaSourceId: String?,
         playSessionId: String?,
     ) {
+        if (playedPercentage < 0) return
         withContext(Dispatchers.IO) {
             when {
                 playedPercentage < 10 -> {

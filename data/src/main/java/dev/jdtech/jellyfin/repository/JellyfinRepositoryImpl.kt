@@ -352,6 +352,11 @@ class JellyfinRepositoryImpl(
                         userId = jellyfinApi.userId!!,
                         deviceProfile = deviceProfile,
                         maxStreamingBitrate = DeviceProfileBuilder.DEFAULT_MAX_BITRATE,
+                        enableDirectPlay = true,
+                        enableDirectStream = allowTranscoding,
+                        enableTranscoding = allowTranscoding,
+                        allowVideoStreamCopy = true,
+                        allowAudioStreamCopy = true,
                     ),
                 )
                 .content
@@ -488,11 +493,24 @@ class JellyfinRepositoryImpl(
         playSessionId: String?,
     ) {
         Timber.d(
-            "Sending stop %s (mediaSourceId=%s, playSessionId=%s)",
+            "Sending stop %s (mediaSourceId=%s, playSessionId=%s, playedPercentage=%d)",
             itemId,
             mediaSourceId,
             playSessionId,
+            playedPercentage,
         )
+        val stopInfo =
+            PlaybackStopInfo(
+                itemId = itemId,
+                mediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() },
+                playSessionId = playSessionId?.takeIf { it.isNotBlank() },
+                positionTicks = if (playedPercentage >= 0) positionTicks else null,
+                failed = false,
+            )
+        if (playedPercentage < 0) {
+            apiCall { jellyfinApi.sessionApi.reportPlaybackStopped(stopInfo) }
+            return
+        }
         withContext(Dispatchers.IO) {
             when {
                 playedPercentage < 10 -> {
@@ -508,17 +526,7 @@ class JellyfinRepositoryImpl(
                     database.setPlayed(jellyfinApi.userId!!, itemId, false)
                 }
             }
-            syncApiCall(itemId) {
-                jellyfinApi.sessionApi.reportPlaybackStopped(
-                    PlaybackStopInfo(
-                        itemId = itemId,
-                        mediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() },
-                        playSessionId = playSessionId?.takeIf { it.isNotBlank() },
-                        positionTicks = positionTicks,
-                        failed = false,
-                    ),
-                )
-            }
+            syncApiCall(itemId) { jellyfinApi.sessionApi.reportPlaybackStopped(stopInfo) }
         }
     }
 

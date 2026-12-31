@@ -27,11 +27,30 @@ object DeviceProfileBuilder {
 
     private const val DIRECT_PLAY_CONTAINERS = "mkv,mp4,m4v,mov,webm,ts,mpegts,avi,flv,ogg,ogv"
     private const val DIRECT_PLAY_AUDIO_CODECS =
-        "aac,mp3,mp2,ac3,eac3,flac,opus,vorbis,dts,truehd,pcm_s16le,pcm_s24le,pcm_s32le,alac"
+        "aac,mp3,mp2,ac3,eac3,flac,opus,vorbis,dts,dca,truehd,mlp,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,alac"
     private const val TRANSCODE_AUDIO_CODECS = "aac,opus,ac3,eac3,mp3,flac"
 
-    fun buildDirectPlayAllProfile(): DeviceProfile {
-        return DeviceProfile(
+    private val EMBEDDED_SUBTITLE_FORMATS =
+        listOf(
+            "srt",
+            "subrip",
+            "ass",
+            "ssa",
+            "vtt",
+            "webvtt",
+            "pgssub",
+            "dvdsub",
+            "dvbsub",
+            "mov_text",
+            "tx3g",
+            "ttml",
+            "sub",
+        )
+    private val EXTERNAL_SUBTITLE_FORMATS = listOf("srt", "subrip", "ass", "ssa", "vtt", "webvtt")
+    private val ENCODE_SUBTITLE_FORMATS = listOf("pgssub", "dvdsub", "dvbsub")
+
+    private val cachedDirectPlayAllProfile: DeviceProfile by lazy {
+        DeviceProfile(
             name = "Direct play all",
             maxStaticBitrate = DEFAULT_MAX_BITRATE,
             maxStreamingBitrate = DEFAULT_MAX_BITRATE,
@@ -40,14 +59,19 @@ object DeviceProfileBuilder {
             directPlayProfiles = emptyList(),
             transcodingProfiles = emptyList(),
             subtitleProfiles =
-                listOf(
-                    SubtitleProfile("srt", SubtitleDeliveryMethod.EXTERNAL),
-                    SubtitleProfile("ass", SubtitleDeliveryMethod.EXTERNAL),
-                ),
+                EXTERNAL_SUBTITLE_FORMATS.map {
+                    SubtitleProfile(it, SubtitleDeliveryMethod.EXTERNAL)
+                },
         )
     }
 
-    fun buildDynamicProfile(): DeviceProfile {
+    private val cachedDynamicProfile: DeviceProfile by lazy { createDynamicProfile() }
+
+    fun buildDirectPlayAllProfile(): DeviceProfile = cachedDirectPlayAllProfile
+
+    fun buildDynamicProfile(): DeviceProfile = cachedDynamicProfile
+
+    private fun createDynamicProfile(): DeviceProfile {
         val capabilities = HardwareCodecCapabilities.getCapabilities()
 
         if (capabilities.isEmpty()) {
@@ -55,13 +79,18 @@ object DeviceProfileBuilder {
                 .w(
                     "No hardware video decoders detected; falling back to static Direct play all profile",
                 )
-            return buildDirectPlayAllProfile()
+            return cachedDirectPlayAllProfile
         }
 
         val hwVideoCodecs = listOf("h264", "hevc", "vp9", "av1").filter { it in capabilities }
         val directPlayVideoCodecs =
             (hwVideoCodecs + listOf("vp8", "mpeg4", "mpeg2video")).distinct().joinToString(",")
-        val transcodeVideoCodecs = if ("hevc" in capabilities) "hevc,h264" else "h264"
+        val transcodeVideoCodecs = buildList {
+            if ("hevc" in capabilities) add("hevc")
+            add("h264")
+            if ("av1" in capabilities) add("av1")
+        }
+            .joinToString(",")
 
         val codecProfiles =
             capabilities.values.map { cap ->
@@ -142,15 +171,17 @@ object DeviceProfileBuilder {
                 ),
             )
 
-        val subtitleProfiles =
-            listOf(
-                SubtitleProfile("srt", SubtitleDeliveryMethod.EXTERNAL),
-                SubtitleProfile("ass", SubtitleDeliveryMethod.EXTERNAL),
-                SubtitleProfile("vtt", SubtitleDeliveryMethod.EXTERNAL),
-                SubtitleProfile("subrip", SubtitleDeliveryMethod.EXTERNAL),
-                SubtitleProfile("pgssub", SubtitleDeliveryMethod.ENCODE),
-                SubtitleProfile("dvdsub", SubtitleDeliveryMethod.ENCODE),
-            )
+        val subtitleProfiles = buildList {
+            EMBEDDED_SUBTITLE_FORMATS.forEach {
+                add(SubtitleProfile(it, SubtitleDeliveryMethod.EMBED))
+            }
+            EXTERNAL_SUBTITLE_FORMATS.forEach {
+                add(SubtitleProfile(it, SubtitleDeliveryMethod.EXTERNAL))
+            }
+            ENCODE_SUBTITLE_FORMATS.forEach {
+                add(SubtitleProfile(it, SubtitleDeliveryMethod.ENCODE))
+            }
+        }
 
         Timber.tag(TAG)
             .i(

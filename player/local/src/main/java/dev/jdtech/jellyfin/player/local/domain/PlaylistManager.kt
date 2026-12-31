@@ -15,11 +15,13 @@ import dev.jdtech.jellyfin.player.core.domain.models.PlayerStream
 import dev.jdtech.jellyfin.player.core.domain.models.PlayerStreamType
 import dev.jdtech.jellyfin.player.core.domain.models.TrickplayInfo
 import dev.jdtech.jellyfin.repository.JellyfinRepository
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.MediaStreamType
+import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod
 import org.jellyfin.sdk.model.api.VideoRangeType
 import timber.log.Timber
 
@@ -154,7 +156,9 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                     } else {
                         val item = items[itemIndex]
                         if (item.id !in loadedItemIds) {
-                            cachedPlayerItems[item.id]?.copy(playbackPosition = 0L)
+                            cachedPlayerItems[item.id]
+                                ?.takeUnless { it.isTranscoding }
+                                ?.copy(playbackPosition = 0L)
                                 ?: try {
                                     item.toPlayerItem(null, 0L)
                                 } catch (e: Exception) {
@@ -190,7 +194,9 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                     } else {
                         val item = items[itemIndex]
                         if (item.id !in loadedItemIds) {
-                            cachedPlayerItems[item.id]?.copy(playbackPosition = 0L)
+                            cachedPlayerItems[item.id]
+                                ?.takeUnless { it.isTranscoding }
+                                ?.copy(playbackPosition = 0L)
                                 ?: try {
                                     item.toPlayerItem(null, 0L)
                                 } catch (e: Exception) {
@@ -234,22 +240,19 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
         val externalSubtitles =
             mediaSource.mediaStreams
                 .filter { mediaStream ->
-                    mediaStream.isExternal &&
-                        mediaStream.type == MediaStreamType.SUBTITLE &&
+                    mediaStream.type == MediaStreamType.SUBTITLE &&
+                        (mediaStream.isExternal ||
+                            (mediaSource.isTranscoding &&
+                                mediaStream.deliveryMethod == SubtitleDeliveryMethod.EXTERNAL)) &&
                         !mediaStream.path.isNullOrBlank()
                 }
                 .map { mediaStream ->
+                    val path = mediaStream.path!!
                     ExternalSubtitle(
                         title = mediaStream.title,
                         language = mediaStream.language,
-                        uri = mediaStream.path!!.toUri(),
-                        mimeType =
-                            when (mediaStream.codec) {
-                                "subrip" -> MimeTypes.APPLICATION_SUBRIP
-                                "webvtt" -> MimeTypes.APPLICATION_SUBRIP
-                                "ass" -> MimeTypes.TEXT_SSA
-                                else -> MimeTypes.TEXT_UNKNOWN
-                            },
+                        uri = path.toUri(),
+                        mimeType = resolveExternalSubtitleMimeType(mediaStream.codec, path),
                         streamIndex = mediaStream.index,
                         codec = mediaStream.codec,
                     )
@@ -272,11 +275,19 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                 }
         val subtitleStreams =
             mediaSource.mediaStreams
-                .filter {
-                    it.type == MediaStreamType.SUBTITLE &&
-                        (!it.isExternal || !it.path.isNullOrBlank())
+                .filter { mediaStream ->
+                    val isDeliveredExternally =
+                        mediaStream.isExternal ||
+                            (mediaSource.isTranscoding &&
+                                mediaStream.deliveryMethod == SubtitleDeliveryMethod.EXTERNAL)
+                    mediaStream.type == MediaStreamType.SUBTITLE &&
+                        (!isDeliveredExternally || !mediaStream.path.isNullOrBlank())
                 }
                 .map { mediaStream ->
+                    val isDeliveredExternally =
+                        mediaStream.isExternal ||
+                            (mediaSource.isTranscoding &&
+                                mediaStream.deliveryMethod == SubtitleDeliveryMethod.EXTERNAL)
                     PlayerStream(
                         index = mediaStream.index,
                         type = PlayerStreamType.SUBTITLE,
@@ -284,7 +295,7 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                         displayTitle = mediaStream.displayTitle,
                         language = mediaStream.language,
                         codec = mediaStream.codec,
-                        isExternal = mediaStream.isExternal,
+                        isExternal = isDeliveredExternally,
                         isDefault = mediaStream.isDefault,
                         isForced = mediaStream.isForced,
                     )
@@ -345,6 +356,27 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
             audioStreams = audioStreams,
             subtitleStreams = subtitleStreams,
         )
+    }
+
+    private fun resolveExternalSubtitleMimeType(codec: String, path: String): String {
+        val pathNoQuery = path.substringBefore('?').lowercase(Locale.ROOT)
+        return when {
+            pathNoQuery.endsWith(".vtt") || pathNoQuery.endsWith(".webvtt") -> MimeTypes.TEXT_VTT
+            pathNoQuery.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
+            pathNoQuery.endsWith(".ass") || pathNoQuery.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            pathNoQuery.endsWith(".ttml") -> MimeTypes.APPLICATION_TTML
+            else ->
+                when (codec.lowercase(Locale.ROOT)) {
+                    "subrip",
+                    "srt" -> MimeTypes.APPLICATION_SUBRIP
+                    "webvtt",
+                    "vtt" -> MimeTypes.TEXT_VTT
+                    "ass",
+                    "ssa" -> MimeTypes.TEXT_SSA
+                    "ttml" -> MimeTypes.APPLICATION_TTML
+                    else -> MimeTypes.TEXT_UNKNOWN
+                }
+        }
     }
 
     private fun List<FindroidChapter>.toPlayerChapters(): List<PlayerChapter> {

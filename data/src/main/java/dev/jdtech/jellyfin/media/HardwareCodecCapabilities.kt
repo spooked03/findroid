@@ -4,7 +4,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaCodecInfo.CodecProfileLevel
 import android.media.MediaCodecList
 import android.media.MediaFormat
-import android.os.Build
+import java.util.Locale
 import timber.log.Timber
 
 /**
@@ -24,6 +24,11 @@ object HardwareCodecCapabilities {
             "vp9" to MediaFormat.MIMETYPE_VIDEO_VP9,
             "av1" to MediaFormat.MIMETYPE_VIDEO_AV1,
         )
+
+    private val TRACKED_CODECS_BY_MIME: Map<String, Pair<String, String>> =
+        TRACKED_CODECS.associateBy { (_, mimeType) ->
+            mimeType.lowercase(Locale.ROOT)
+        }
 
     private val HEVC_10BIT_PROFILES =
         setOf(
@@ -114,15 +119,22 @@ object HardwareCodecCapabilities {
             if (!isHardwareDecoder(info)) continue
             if (info.name.endsWith(".secure", ignoreCase = true)) continue
 
-            for ((jellyfinCodec, mimeType) in TRACKED_CODECS) {
-                if (info.supportedTypes.none { it.equals(mimeType, ignoreCase = true) }) continue
+            val supportedTypes = info.supportedTypes
+            for (supportedType in supportedTypes) {
+                val (jellyfinCodec, canonicalMimeType) =
+                    TRACKED_CODECS_BY_MIME[supportedType.lowercase(Locale.ROOT)] ?: continue
 
                 val capabilities =
                     try {
-                        info.getCapabilitiesForType(mimeType)
+                        info.getCapabilitiesForType(supportedType)
                     } catch (e: Exception) {
                         Timber.tag(TAG)
-                            .w(e, "Failed reading capabilities for %s (%s)", info.name, mimeType)
+                            .w(
+                                e,
+                                "Failed reading capabilities for %s (%s)",
+                                info.name,
+                                supportedType,
+                            )
                         continue
                     }
 
@@ -137,18 +149,34 @@ object HardwareCodecCapabilities {
                 val videoCaps = capabilities.videoCapabilities ?: continue
                 val maxWidth = videoCaps.supportedWidths.upper
                 val rawMaxHeight = videoCaps.supportedHeights.upper
-                val maxHeightAtMaxWidth = runCatching {
-                    videoCaps.getSupportedHeightsFor(maxWidth).upper
-                }
-                    .getOrDefault(rawMaxHeight)
+                val widthAlignment = videoCaps.widthAlignment.coerceAtLeast(1)
+                val alignedMaxWidth = (maxWidth / widthAlignment) * widthAlignment
+                val maxHeightAtMaxWidth =
+                    if (alignedMaxWidth > 0) {
+                        runCatching { videoCaps.getSupportedHeightsFor(alignedMaxWidth).upper }
+                            .getOrDefault(rawMaxHeight)
+                    } else {
+                        rawMaxHeight
+                    }
                 val effectiveMaxHeight = minOf(rawMaxHeight, maxHeightAtMaxWidth)
+                if (maxWidth <= 0 || effectiveMaxHeight <= 0) {
+                    Timber.tag(TAG)
+                        .w(
+                            "Skipping HW decoder %s (%s) with invalid resolution %dx%d",
+                            info.name,
+                            canonicalMimeType,
+                            maxWidth,
+                            effectiveMaxHeight,
+                        )
+                    continue
+                }
                 val (supports10Bit, supportsHdr10) =
-                    detectProfileSupport(mimeType, capabilities.profileLevels)
+                    detectProfileSupport(canonicalMimeType, capabilities.profileLevels)
 
                 val decoderInfo =
                     HardwareDecoderInfo(
                         name = info.name,
-                        mimeType = mimeType,
+                        mimeType = canonicalMimeType,
                         maxWidth = maxWidth,
                         maxHeight = effectiveMaxHeight,
                         rawMaxHeight = rawMaxHeight,
@@ -162,7 +190,7 @@ object HardwareCodecCapabilities {
                         "Detected HW decoder: name=%s codec=%s mime=%s max=%dx%d (rawMaxH=%d) 10bit=%s hdr10=%s",
                         decoderInfo.name,
                         jellyfinCodec,
-                        mimeType,
+                        canonicalMimeType,
                         decoderInfo.maxWidth,
                         decoderInfo.maxHeight,
                         decoderInfo.rawMaxHeight,
@@ -180,13 +208,19 @@ object HardwareCodecCapabilities {
                     .i("No HW decoder detected for codec=%s (%s)", jellyfinCodec, mimeType)
                 continue
             }
+            val bestByResolution =
+                decoders.maxWith(
+                    compareBy<HardwareDecoderInfo> { it.maxWidth.toLong() * it.maxHeight.toLong() }
+                        .thenBy { it.maxWidth }
+                        .thenBy { it.maxHeight },
+                )
             val capability =
                 VideoCodecCapability(
                     jellyfinCodec = jellyfinCodec,
                     mimeType = mimeType,
                     decoders = decoders,
-                    maxWidth = decoders.maxOf { it.maxWidth },
-                    maxHeight = decoders.maxOf { it.maxHeight },
+                    maxWidth = bestByResolution.maxWidth,
+                    maxHeight = bestByResolution.maxHeight,
                     supports10Bit = decoders.any { it.supports10Bit },
                     supportsHdr10 = decoders.any { it.supportsHdr10 },
                 )
@@ -206,45 +240,27 @@ object HardwareCodecCapabilities {
     }
 
     private fun isHardwareDecoder(info: MediaCodecInfo): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            !info.isAlias && info.isHardwareAccelerated
-        } else {
-            val name = info.name.lowercase()
-            !name.startsWith("omx.google.") &&
-                !name.startsWith("c2.android.") &&
-                !name.startsWith("omx.ffmpeg.") &&
-                !name.contains(".sw.")
-        }
+        return !info.isAlias && info.isHardwareAccelerated && !info.isSoftwareOnly
     }
 
     private fun detectProfileSupport(
         mimeType: String,
         profileLevels: Array<CodecProfileLevel>?,
     ): Pair<Boolean, Boolean> {
-        if (profileLevels.isNullOrEmpty()) return Pair(false, false)
-        val profiles = profileLevels.map { it.profile }.toSet()
+        if (profileLevels.isNullOrEmpty()) return false to false
         return when (mimeType) {
             MediaFormat.MIMETYPE_VIDEO_HEVC ->
-                Pair(
-                    profiles.any { it in HEVC_10BIT_PROFILES },
-                    profiles.any { it in HEVC_HDR10_PROFILES },
-                )
+                profileLevels.any { it.profile in HEVC_10BIT_PROFILES } to
+                    profileLevels.any { it.profile in HEVC_HDR10_PROFILES }
             MediaFormat.MIMETYPE_VIDEO_AVC ->
-                Pair(
-                    CodecProfileLevel.AVCProfileHigh10 in profiles,
-                    false,
-                )
+                profileLevels.any { it.profile == CodecProfileLevel.AVCProfileHigh10 } to false
             MediaFormat.MIMETYPE_VIDEO_VP9 ->
-                Pair(
-                    profiles.any { it in VP9_10BIT_PROFILES },
-                    profiles.any { it in VP9_HDR10_PROFILES },
-                )
+                profileLevels.any { it.profile in VP9_10BIT_PROFILES } to
+                    profileLevels.any { it.profile in VP9_HDR10_PROFILES }
             MediaFormat.MIMETYPE_VIDEO_AV1 ->
-                Pair(
-                    profiles.any { it in AV1_10BIT_PROFILES },
-                    profiles.any { it in AV1_HDR10_PROFILES },
-                )
-            else -> Pair(false, false)
+                profileLevels.any { it.profile in AV1_10BIT_PROFILES } to
+                    profileLevels.any { it.profile in AV1_HDR10_PROFILES }
+            else -> false to false
         }
     }
 }
