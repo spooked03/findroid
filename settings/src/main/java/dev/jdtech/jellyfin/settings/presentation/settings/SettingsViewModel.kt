@@ -276,6 +276,15 @@ class SettingsViewModel @Inject constructor(private val appPreferences: AppPrefe
                                                     options = R.array.player_backends,
                                                     optionValues = R.array.player_backends,
                                                 ),
+                                                PreferenceSwitch(
+                                                    nameStringResource =
+                                                        R.string.pref_player_dynamic_device_profile,
+                                                    descriptionStringRes =
+                                                        R.string
+                                                            .pref_player_dynamic_device_profile_summary,
+                                                    backendPreference =
+                                                        appPreferences.playerDynamicDeviceProfile,
+                                                ),
                                                 PreferenceCategory(
                                                     nameStringResource = R.string.mpv_options,
                                                     onClick = {

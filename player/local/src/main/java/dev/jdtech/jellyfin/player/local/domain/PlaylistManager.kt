@@ -223,7 +223,8 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
     ): PlayerItem {
         Timber.d("Converting FindroidItem ${this.id} to PlayerItem")
 
-        val mediaSources = repository.getMediaSources(id, true)
+        val mediaSources =
+            repository.getMediaSources(id, includePath = true, allowTranscoding = true)
         val mediaSource =
             if (mediaSourceIndex == null) {
                 mediaSources.firstOrNull { it.type == FindroidSourceType.LOCAL } ?: mediaSources[0]
@@ -335,7 +336,11 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
             trickplayInfo = trickplayInfo,
             videoWidth = videoStream?.width,
             videoHeight = videoStream?.height,
+            videoCodec = videoStream?.codec,
+            videoFrameRate = videoStream?.frameRate,
+            videoBitDepth = videoStream?.bitDepth,
             isHdr = isHdr,
+            isTranscoding = mediaSource.isTranscoding,
             defaultAudioStreamIndex = mediaSource.defaultAudioStreamIndex,
             defaultSubtitleStreamIndex = mediaSource.defaultSubtitleStreamIndex,
             hasServerDefaults = mediaSource.type == FindroidSourceType.REMOTE,

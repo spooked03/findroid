@@ -6,6 +6,7 @@ import java.io.File
 import java.util.UUID
 import org.jellyfin.sdk.model.api.MediaProtocol
 import org.jellyfin.sdk.model.api.MediaSourceInfo
+import timber.log.Timber
 
 data class FindroidSource(
     val id: String,
@@ -17,24 +18,53 @@ data class FindroidSource(
     val downloadId: Long? = null,
     val defaultAudioStreamIndex: Int? = null,
     val defaultSubtitleStreamIndex: Int? = null,
+    val isTranscoding: Boolean = false,
 )
 
 suspend fun MediaSourceInfo.toFindroidSource(
     jellyfinRepository: JellyfinRepository,
     itemId: UUID,
     includePath: Boolean = false,
+    allowTranscoding: Boolean = false,
 ): FindroidSource {
+    val shouldTranscode =
+        includePath && allowTranscoding && !supportsDirectPlay && !transcodingUrl.isNullOrBlank()
     val path =
-        when (protocol) {
-            MediaProtocol.FILE -> {
-                try {
-                    if (includePath) jellyfinRepository.getStreamUrl(itemId, id.orEmpty()) else ""
-                } catch (_: Exception) {
-                    ""
-                }
+        if (shouldTranscode) {
+            val baseUrl = jellyfinRepository.getBaseUrl().trimEnd('/')
+            val relativeUrl = transcodingUrl!!.trimStart('/')
+            Timber.tag("MediaSource")
+                .i(
+                    "MediaSource id=%s: using TRANSCODING stream (supportsDirectPlay=%s, supportsTranscoding=%s, url=%s)",
+                    id,
+                    supportsDirectPlay,
+                    supportsTranscoding,
+                    transcodingUrl,
+                )
+            "$baseUrl/$relativeUrl"
+        } else {
+            if (includePath) {
+                Timber.tag("MediaSource")
+                    .i(
+                        "MediaSource id=%s: using DIRECT_PLAY stream (supportsDirectPlay=%s, allowTranscoding=%s, hasTranscodingUrl=%s)",
+                        id,
+                        supportsDirectPlay,
+                        allowTranscoding,
+                        !transcodingUrl.isNullOrBlank(),
+                    )
             }
-            MediaProtocol.HTTP -> this.path.orEmpty()
-            else -> ""
+            when (protocol) {
+                MediaProtocol.FILE -> {
+                    try {
+                        if (includePath) jellyfinRepository.getStreamUrl(itemId, id.orEmpty())
+                        else ""
+                    } catch (_: Exception) {
+                        ""
+                    }
+                }
+                MediaProtocol.HTTP -> this.path.orEmpty()
+                else -> ""
+            }
         }
     return FindroidSource(
         id = id.orEmpty(),
@@ -46,6 +76,7 @@ suspend fun MediaSourceInfo.toFindroidSource(
             mediaStreams?.map { it.toFindroidMediaStream(jellyfinRepository) } ?: emptyList(),
         defaultAudioStreamIndex = defaultAudioStreamIndex,
         defaultSubtitleStreamIndex = defaultSubtitleStreamIndex,
+        isTranscoding = shouldTranscode,
     )
 }
 

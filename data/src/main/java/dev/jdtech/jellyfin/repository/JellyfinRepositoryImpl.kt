@@ -8,6 +8,7 @@ import dev.jdtech.jellyfin.api.JellyfinApi
 import dev.jdtech.jellyfin.connectivity.ConnectivityMonitor
 import dev.jdtech.jellyfin.connectivity.isNetworkUnreachable
 import dev.jdtech.jellyfin.database.ServerDatabaseDao
+import dev.jdtech.jellyfin.media.DeviceProfileBuilder
 import dev.jdtech.jellyfin.models.FindroidCollection
 import dev.jdtech.jellyfin.models.FindroidEpisode
 import dev.jdtech.jellyfin.models.FindroidItem
@@ -38,7 +39,6 @@ import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.DeviceOptionsDto
-import org.jellyfin.sdk.model.api.DeviceProfile
 import org.jellyfin.sdk.model.api.GeneralCommandType
 import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemFilter
@@ -53,8 +53,6 @@ import org.jellyfin.sdk.model.api.PlaybackStopInfo
 import org.jellyfin.sdk.model.api.PublicSystemInfo
 import org.jellyfin.sdk.model.api.RepeatMode
 import org.jellyfin.sdk.model.api.SortOrder as ItemSortOrder
-import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod
-import org.jellyfin.sdk.model.api.SubtitleProfile
 import org.jellyfin.sdk.model.api.UserConfiguration
 import timber.log.Timber
 
@@ -328,40 +326,52 @@ class JellyfinRepositoryImpl(
             }
         }
 
-    override suspend fun getMediaSources(itemId: UUID, includePath: Boolean): List<FindroidSource> =
-        apiCall {
-            val sources = mutableListOf<FindroidSource>()
-            sources.addAll(
-                jellyfinApi.mediaInfoApi
-                    .getPostedPlaybackInfo(
-                        itemId,
-                        PlaybackInfoDto(
-                            userId = jellyfinApi.userId!!,
-                            deviceProfile =
-                                DeviceProfile(
-                                    name = "Direct play all",
-                                    maxStaticBitrate = 1_000_000_000,
-                                    maxStreamingBitrate = 1_000_000_000,
-                                    codecProfiles = emptyList(),
-                                    containerProfiles = emptyList(),
-                                    directPlayProfiles = emptyList(),
-                                    transcodingProfiles = emptyList(),
-                                    subtitleProfiles =
-                                        listOf(
-                                            SubtitleProfile("srt", SubtitleDeliveryMethod.EXTERNAL),
-                                            SubtitleProfile("ass", SubtitleDeliveryMethod.EXTERNAL),
-                                        ),
-                                ),
-                            maxStreamingBitrate = 1_000_000_000,
-                        ),
-                    )
-                    .content
-                    .mediaSources
-                    .map { it.toFindroidSource(this@JellyfinRepositoryImpl, itemId, includePath) },
+    override suspend fun getMediaSources(
+        itemId: UUID,
+        includePath: Boolean,
+        allowTranscoding: Boolean,
+    ): List<FindroidSource> = apiCall {
+        val dynamicProfilePref = appPreferences.getValue(appPreferences.playerDynamicDeviceProfile)
+        val useDynamicProfile = allowTranscoding && dynamicProfilePref
+        Timber.tag("DeviceProfile")
+            .i(
+                "Requesting PlaybackInfo for item=%s (allowTranscoding=%s, dynamicProfilePref=%s -> mode=%s)",
+                itemId,
+                allowTranscoding,
+                dynamicProfilePref,
+                if (useDynamicProfile) "DYNAMIC" else "DIRECT_PLAY_ALL",
             )
-            sources.addAll(database.getSources(itemId).map { it.toFindroidSource(database) })
-            sources
-        }
+        val deviceProfile =
+            if (useDynamicProfile) {
+                DeviceProfileBuilder.buildDynamicProfile()
+            } else {
+                DeviceProfileBuilder.buildDirectPlayAllProfile()
+            }
+        val sources = mutableListOf<FindroidSource>()
+        sources.addAll(
+            jellyfinApi.mediaInfoApi
+                .getPostedPlaybackInfo(
+                    itemId,
+                    PlaybackInfoDto(
+                        userId = jellyfinApi.userId!!,
+                        deviceProfile = deviceProfile,
+                        maxStreamingBitrate = 1_000_000_000,
+                    ),
+                )
+                .content
+                .mediaSources
+                .map {
+                    it.toFindroidSource(
+                        this@JellyfinRepositoryImpl,
+                        itemId,
+                        includePath,
+                        allowTranscoding = useDynamicProfile,
+                    )
+                },
+        )
+        sources.addAll(database.getSources(itemId).map { it.toFindroidSource(database) })
+        sources
+    }
 
     override suspend fun getStreamUrl(itemId: UUID, mediaSourceId: String): String =
         withContext(Dispatchers.IO) {

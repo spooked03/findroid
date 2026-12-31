@@ -27,6 +27,7 @@ class AppPreferences @Inject constructor(val sharedPreferences: SharedPreference
 
     // Player
     val playerBackend = Preference("pref_player_backend", "exoplayer")
+    val playerDynamicDeviceProfile = Preference("pref_player_dynamic_device_profile", true)
     val playerBrightness = Preference("pref_player_brightness", -1.0f)
 
     // Player - mpv

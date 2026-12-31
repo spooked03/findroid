@@ -21,6 +21,8 @@ data class FindroidMediaStream(
     val index: Int? = null,
     val isDefault: Boolean = false,
     val isForced: Boolean = false,
+    val frameRate: Float? = null,
+    val bitDepth: Int? = null,
 )
 
 fun MediaStream.toFindroidMediaStream(jellyfinRepository: JellyfinRepository): FindroidMediaStream {
@@ -40,6 +42,8 @@ fun MediaStream.toFindroidMediaStream(jellyfinRepository: JellyfinRepository): F
         index = index,
         isDefault = isDefault,
         isForced = isForced,
+        frameRate = realFrameRate ?: averageFrameRate,
+        bitDepth = bitDepth,
     )
 }
 

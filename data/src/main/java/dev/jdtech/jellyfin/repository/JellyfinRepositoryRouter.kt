@@ -193,9 +193,13 @@ class JellyfinRepositoryRouter(
             getEpisodes(seriesId, seasonId, fields, startItemId, limit, offline)
         }
 
-    override suspend fun getMediaSources(itemId: UUID, includePath: Boolean): List<FindroidSource> =
+    override suspend fun getMediaSources(
+        itemId: UUID,
+        includePath: Boolean,
+        allowTranscoding: Boolean,
+    ): List<FindroidSource> =
         withOfflineFallback(acceptFallback = { it.isNotEmpty() }) {
-            getMediaSources(itemId, includePath)
+            getMediaSources(itemId, includePath, allowTranscoding)
         }
 
     override suspend fun getStreamUrl(itemId: UUID, mediaSourceId: String): String =
