@@ -29,6 +29,11 @@ object DeviceProfileBuilder {
     private const val DIRECT_PLAY_AUDIO_CODECS =
         "aac,mp3,mp2,ac3,eac3,flac,opus,vorbis,dts,dca,truehd,mlp,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be,pcm_f32le,alac"
     private const val TRANSCODE_AUDIO_CODECS = "aac,opus,ac3,eac3,mp3,flac"
+    private const val FALLBACK_TRANSCODE_AUDIO_CODECS = "aac"
+    private const val FALLBACK_MAX_WIDTH = 1920
+    private const val FALLBACK_MAX_HEIGHT = 1080
+    private const val FALLBACK_MAX_H264_LEVEL = 42
+    private const val FALLBACK_H264_PROFILES = "high|main|baseline|constrained baseline"
 
     private val EMBEDDED_SUBTITLE_FORMATS =
         listOf(
@@ -68,7 +73,53 @@ object DeviceProfileBuilder {
     private val cachedDynamicProfile: DeviceProfile by lazy { createDynamicProfile() }
 
     private val cachedForcedTranscodeProfile: DeviceProfile by lazy {
-        DeviceProfile(
+        createForcedTranscodeProfile()
+    }
+
+    fun buildDirectPlayAllProfile(): DeviceProfile = cachedDirectPlayAllProfile
+
+    fun buildDynamicProfile(): DeviceProfile = cachedDynamicProfile
+
+    fun buildForcedTranscodeProfile(): DeviceProfile = cachedForcedTranscodeProfile
+
+    private fun buildHlsTranscodingProfile(
+        videoCodec: String,
+        audioCodec: String,
+    ): TranscodingProfile {
+        return TranscodingProfile(
+            container = "mp4",
+            type = DlnaProfileType.VIDEO,
+            videoCodec = videoCodec,
+            audioCodec = audioCodec,
+            protocol = MediaStreamProtocol.HLS,
+            context = EncodingContext.STREAMING,
+            enableMpegtsM2TsMode = false,
+            transcodeSeekInfo = TranscodeSeekInfo.AUTO,
+            copyTimestamps = false,
+            enableSubtitlesInManifest = false,
+            minSegments = 1,
+            segmentLength = 6,
+            breakOnNonKeyFrames = true,
+            conditions = emptyList(),
+        )
+    }
+
+    private fun createForcedTranscodeProfile(): DeviceProfile {
+        val h264Cap = HardwareCodecCapabilities.getCapabilities()["h264"]
+        val maxWidth = minOf(h264Cap?.maxWidth ?: FALLBACK_MAX_WIDTH, FALLBACK_MAX_WIDTH)
+        val maxHeight = minOf(h264Cap?.maxHeight ?: FALLBACK_MAX_HEIGHT, FALLBACK_MAX_HEIGHT)
+        val maxLevel = minOf(h264Cap?.maxLevel ?: FALLBACK_MAX_H264_LEVEL, FALLBACK_MAX_H264_LEVEL)
+
+        Timber.tag(TAG)
+            .i(
+                "Built forced transcode DeviceProfile: h264 maxWidth<=%d maxHeight<=%d maxLevel<=%d bitDepth<=8 audio=%s",
+                maxWidth,
+                maxHeight,
+                maxLevel,
+                FALLBACK_TRANSCODE_AUDIO_CODECS,
+            )
+
+        return DeviceProfile(
             name = "Findroid Android (Fallback Transcode)",
             maxStaticBitrate = DEFAULT_MAX_BITRATE,
             maxStreamingBitrate = DEFAULT_MAX_BITRATE,
@@ -82,19 +133,31 @@ object DeviceProfileBuilder {
                                 ProfileCondition(
                                     condition = ProfileConditionType.LESS_THAN_EQUAL,
                                     property = ProfileConditionValue.WIDTH,
-                                    value = "1920",
+                                    value = maxWidth.toString(),
                                     isRequired = false,
                                 ),
                                 ProfileCondition(
                                     condition = ProfileConditionType.LESS_THAN_EQUAL,
                                     property = ProfileConditionValue.HEIGHT,
-                                    value = "1080",
+                                    value = maxHeight.toString(),
+                                    isRequired = false,
+                                ),
+                                ProfileCondition(
+                                    condition = ProfileConditionType.LESS_THAN_EQUAL,
+                                    property = ProfileConditionValue.VIDEO_LEVEL,
+                                    value = maxLevel.toString(),
                                     isRequired = false,
                                 ),
                                 ProfileCondition(
                                     condition = ProfileConditionType.LESS_THAN_EQUAL,
                                     property = ProfileConditionValue.VIDEO_BIT_DEPTH,
                                     value = "8",
+                                    isRequired = false,
+                                ),
+                                ProfileCondition(
+                                    condition = ProfileConditionType.EQUALS_ANY,
+                                    property = ProfileConditionValue.VIDEO_PROFILE,
+                                    value = FALLBACK_H264_PROFILES,
                                     isRequired = false,
                                 ),
                             ),
@@ -105,21 +168,9 @@ object DeviceProfileBuilder {
             directPlayProfiles = emptyList(),
             transcodingProfiles =
                 listOf(
-                    TranscodingProfile(
-                        container = "mp4",
-                        type = DlnaProfileType.VIDEO,
+                    buildHlsTranscodingProfile(
                         videoCodec = "h264",
-                        audioCodec = TRANSCODE_AUDIO_CODECS,
-                        protocol = MediaStreamProtocol.HLS,
-                        context = EncodingContext.STREAMING,
-                        enableMpegtsM2TsMode = false,
-                        transcodeSeekInfo = TranscodeSeekInfo.AUTO,
-                        copyTimestamps = false,
-                        enableSubtitlesInManifest = false,
-                        minSegments = 1,
-                        segmentLength = 6,
-                        breakOnNonKeyFrames = true,
-                        conditions = emptyList(),
+                        audioCodec = FALLBACK_TRANSCODE_AUDIO_CODECS,
                     ),
                 ),
             subtitleProfiles =
@@ -133,12 +184,6 @@ object DeviceProfileBuilder {
                 },
         )
     }
-
-    fun buildDirectPlayAllProfile(): DeviceProfile = cachedDirectPlayAllProfile
-
-    fun buildDynamicProfile(): DeviceProfile = cachedDynamicProfile
-
-    fun buildForcedTranscodeProfile(): DeviceProfile = cachedForcedTranscodeProfile
 
     private fun createDynamicProfile(): DeviceProfile {
         val capabilities = HardwareCodecCapabilities.getCapabilities()
@@ -233,21 +278,9 @@ object DeviceProfileBuilder {
 
         val transcodingProfiles =
             listOf(
-                TranscodingProfile(
-                    container = "mp4",
-                    type = DlnaProfileType.VIDEO,
+                buildHlsTranscodingProfile(
                     videoCodec = transcodeVideoCodecs,
                     audioCodec = TRANSCODE_AUDIO_CODECS,
-                    protocol = MediaStreamProtocol.HLS,
-                    context = EncodingContext.STREAMING,
-                    enableMpegtsM2TsMode = false,
-                    transcodeSeekInfo = TranscodeSeekInfo.AUTO,
-                    copyTimestamps = false,
-                    enableSubtitlesInManifest = false,
-                    minSegments = 1,
-                    segmentLength = 6,
-                    breakOnNonKeyFrames = true,
-                    conditions = emptyList(),
                 ),
             )
 

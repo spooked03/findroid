@@ -200,8 +200,21 @@ class JellyfinRepositoryRouter(
         allowTranscoding: Boolean,
         forceTranscoding: Boolean,
     ): List<FindroidSource> =
-        withOfflineFallback(acceptFallback = { !forceTranscoding && it.isNotEmpty() }) {
-            getMediaSources(itemId, includePath, allowTranscoding, forceTranscoding)
+        if (forceTranscoding) {
+            if (repository() === offlineRepository) {
+                emptyList()
+            } else {
+                onlineRepository.getMediaSources(
+                    itemId,
+                    includePath,
+                    allowTranscoding,
+                    forceTranscoding = true,
+                )
+            }
+        } else {
+            withOfflineFallback(acceptFallback = { it.isNotEmpty() }) {
+                getMediaSources(itemId, includePath, allowTranscoding, forceTranscoding = false)
+            }
         }
 
     override suspend fun getStreamUrl(itemId: UUID, mediaSourceId: String): String =
