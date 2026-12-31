@@ -74,12 +74,67 @@ object HardwareCodecCapabilities {
             CodecProfileLevel.AV1ProfileMain10HDR10Plus,
         )
 
+    private const val MIN_CINEMA_FPS = 24
+
+    private val STANDARD_RESOLUTION_TIERS: List<Pair<Int, Int>> =
+        listOf(
+            7680 to 4320,
+            4096 to 2160,
+            3840 to 2160,
+            2560 to 1440,
+            1920 to 1080,
+            1280 to 720,
+            854 to 480,
+        )
+
+    private val HEVC_LEVEL_MAP: List<Pair<Int, Int>> =
+        listOf(
+            (CodecProfileLevel.HEVCMainTierLevel62 or CodecProfileLevel.HEVCHighTierLevel62) to 186,
+            (CodecProfileLevel.HEVCMainTierLevel61 or CodecProfileLevel.HEVCHighTierLevel61) to 183,
+            (CodecProfileLevel.HEVCMainTierLevel6 or CodecProfileLevel.HEVCHighTierLevel6) to 180,
+            (CodecProfileLevel.HEVCMainTierLevel52 or CodecProfileLevel.HEVCHighTierLevel52) to 156,
+            (CodecProfileLevel.HEVCMainTierLevel51 or CodecProfileLevel.HEVCHighTierLevel51) to 153,
+            (CodecProfileLevel.HEVCMainTierLevel5 or CodecProfileLevel.HEVCHighTierLevel5) to 150,
+            (CodecProfileLevel.HEVCMainTierLevel41 or CodecProfileLevel.HEVCHighTierLevel41) to 123,
+            (CodecProfileLevel.HEVCMainTierLevel4 or CodecProfileLevel.HEVCHighTierLevel4) to 120,
+            (CodecProfileLevel.HEVCMainTierLevel31 or CodecProfileLevel.HEVCHighTierLevel31) to 93,
+            (CodecProfileLevel.HEVCMainTierLevel3 or CodecProfileLevel.HEVCHighTierLevel3) to 90,
+            (CodecProfileLevel.HEVCMainTierLevel21 or CodecProfileLevel.HEVCHighTierLevel21) to 63,
+            (CodecProfileLevel.HEVCMainTierLevel2 or CodecProfileLevel.HEVCHighTierLevel2) to 60,
+            (CodecProfileLevel.HEVCMainTierLevel1 or CodecProfileLevel.HEVCHighTierLevel1) to 30,
+        )
+
+    private val AVC_LEVEL_MAP: List<Pair<Int, Int>> =
+        listOf(
+            CodecProfileLevel.AVCLevel62 to 62,
+            CodecProfileLevel.AVCLevel61 to 61,
+            CodecProfileLevel.AVCLevel6 to 60,
+            CodecProfileLevel.AVCLevel52 to 52,
+            CodecProfileLevel.AVCLevel51 to 51,
+            CodecProfileLevel.AVCLevel5 to 50,
+            CodecProfileLevel.AVCLevel42 to 42,
+            CodecProfileLevel.AVCLevel41 to 41,
+            CodecProfileLevel.AVCLevel4 to 40,
+            CodecProfileLevel.AVCLevel32 to 32,
+            CodecProfileLevel.AVCLevel31 to 31,
+            CodecProfileLevel.AVCLevel3 to 30,
+            CodecProfileLevel.AVCLevel22 to 22,
+            CodecProfileLevel.AVCLevel21 to 21,
+            CodecProfileLevel.AVCLevel2 to 20,
+            CodecProfileLevel.AVCLevel13 to 13,
+            CodecProfileLevel.AVCLevel12 to 12,
+            CodecProfileLevel.AVCLevel11 to 11,
+            CodecProfileLevel.AVCLevel1 to 10,
+            CodecProfileLevel.AVCLevel1b to 9,
+        )
+
     data class HardwareDecoderInfo(
         val name: String,
         val mimeType: String,
         val maxWidth: Int,
         val maxHeight: Int,
         val rawMaxHeight: Int,
+        val maxLevel: Int?,
         val supports10Bit: Boolean,
         val supportsHdr10: Boolean,
     )
@@ -90,6 +145,7 @@ object HardwareCodecCapabilities {
         val decoders: List<HardwareDecoderInfo>,
         val maxWidth: Int,
         val maxHeight: Int,
+        val maxLevel: Int?,
         val supports10Bit: Boolean,
         val supportsHdr10: Boolean,
     )
@@ -147,10 +203,10 @@ object HardwareCodecCapabilities {
                 }
 
                 val videoCaps = capabilities.videoCapabilities ?: continue
-                val maxWidth = videoCaps.supportedWidths.upper
+                val rawMaxWidth = videoCaps.supportedWidths.upper
                 val rawMaxHeight = videoCaps.supportedHeights.upper
                 val widthAlignment = videoCaps.widthAlignment.coerceAtLeast(1)
-                val alignedMaxWidth = (maxWidth / widthAlignment) * widthAlignment
+                val alignedMaxWidth = (rawMaxWidth / widthAlignment) * widthAlignment
                 val maxHeightAtMaxWidth =
                     if (alignedMaxWidth > 0) {
                         runCatching { videoCaps.getSupportedHeightsFor(alignedMaxWidth).upper }
@@ -158,18 +214,21 @@ object HardwareCodecCapabilities {
                     } else {
                         rawMaxHeight
                     }
-                val effectiveMaxHeight = minOf(rawMaxHeight, maxHeightAtMaxWidth)
-                if (maxWidth <= 0 || effectiveMaxHeight <= 0) {
+                val rawEffectiveMaxHeight = minOf(rawMaxHeight, maxHeightAtMaxWidth)
+                if (rawMaxWidth <= 0 || rawEffectiveMaxHeight <= 0) {
                     Timber.tag(TAG)
                         .w(
                             "Skipping HW decoder %s (%s) with invalid resolution %dx%d",
                             info.name,
                             canonicalMimeType,
-                            maxWidth,
-                            effectiveMaxHeight,
+                            rawMaxWidth,
+                            rawEffectiveMaxHeight,
                         )
                     continue
                 }
+                val (maxWidth, effectiveMaxHeight) =
+                    resolvePlayableResolution(videoCaps, rawMaxWidth, rawEffectiveMaxHeight)
+                val maxLevel = detectMaxLevel(canonicalMimeType, capabilities.profileLevels)
                 val (supports10Bit, supportsHdr10) =
                     detectProfileSupport(canonicalMimeType, capabilities.profileLevels)
 
@@ -180,22 +239,32 @@ object HardwareCodecCapabilities {
                         maxWidth = maxWidth,
                         maxHeight = effectiveMaxHeight,
                         rawMaxHeight = rawMaxHeight,
+                        maxLevel = maxLevel,
                         supports10Bit = supports10Bit,
                         supportsHdr10 = supportsHdr10,
                     )
 
                 decodersByCodec.getOrPut(jellyfinCodec) { mutableListOf() }.add(decoderInfo)
+                val perfPoints = runCatching {
+                    videoCaps.supportedPerformancePoints
+                }
+                    .getOrNull()
+                    .orEmpty()
                 Timber.tag(TAG)
                     .i(
-                        "Detected HW decoder: name=%s codec=%s mime=%s max=%dx%d (rawMaxH=%d) 10bit=%s hdr10=%s",
+                        "Detected HW decoder: name=%s codec=%s mime=%s playable=%dx%d (raw=%dx%d, rawMaxH=%d) maxLevel=%s 10bit=%s hdr10=%s perfPoints=%s",
                         decoderInfo.name,
                         jellyfinCodec,
                         canonicalMimeType,
                         decoderInfo.maxWidth,
                         decoderInfo.maxHeight,
+                        rawMaxWidth,
+                        rawEffectiveMaxHeight,
                         decoderInfo.rawMaxHeight,
+                        decoderInfo.maxLevel,
                         decoderInfo.supports10Bit,
                         decoderInfo.supportsHdr10,
+                        perfPoints,
                     )
             }
         }
@@ -214,6 +283,7 @@ object HardwareCodecCapabilities {
                         .thenBy { it.maxWidth }
                         .thenBy { it.maxHeight },
                 )
+            val maxLevel = decoders.mapNotNull { it.maxLevel }.maxOrNull()
             val capability =
                 VideoCodecCapability(
                     jellyfinCodec = jellyfinCodec,
@@ -221,22 +291,89 @@ object HardwareCodecCapabilities {
                     decoders = decoders,
                     maxWidth = bestByResolution.maxWidth,
                     maxHeight = bestByResolution.maxHeight,
+                    maxLevel = maxLevel,
                     supports10Bit = decoders.any { it.supports10Bit },
                     supportsHdr10 = decoders.any { it.supportsHdr10 },
                 )
             result[jellyfinCodec] = capability
             Timber.tag(TAG)
                 .i(
-                    "HW capability summary: codec=%s decoders=%s max=%dx%d 10bit=%s hdr10=%s",
+                    "HW capability summary: codec=%s decoders=%s max=%dx%d maxLevel=%s 10bit=%s hdr10=%s",
                     jellyfinCodec,
                     decoders.map { it.name },
                     capability.maxWidth,
                     capability.maxHeight,
+                    capability.maxLevel,
                     capability.supports10Bit,
                     capability.supportsHdr10,
                 )
         }
         return result
+    }
+
+    private fun resolvePlayableResolution(
+        videoCaps: MediaCodecInfo.VideoCapabilities,
+        rawMaxWidth: Int,
+        rawMaxHeight: Int,
+    ): Pair<Int, Int> {
+        val performancePoints = runCatching {
+            videoCaps.supportedPerformancePoints
+        }
+            .getOrNull()
+            .orEmpty()
+
+        fun isPlayableAtCinemaRate(width: Int, height: Int): Boolean {
+            if (width <= 0 || height <= 0) return false
+            val sizeAndRateOk = runCatching {
+                videoCaps.areSizeAndRateSupported(width, height, MIN_CINEMA_FPS.toDouble())
+            }
+                .getOrDefault(false)
+            if (!sizeAndRateOk) return false
+            if (performancePoints.isNotEmpty()) {
+                val target =
+                    MediaCodecInfo.VideoCapabilities.PerformancePoint(width, height, MIN_CINEMA_FPS)
+                if (performancePoints.none { it.covers(target) }) return false
+            }
+            return true
+        }
+
+        if (isPlayableAtCinemaRate(rawMaxWidth, rawMaxHeight)) {
+            return rawMaxWidth to rawMaxHeight
+        }
+
+        for ((tierWidth, tierHeight) in STANDARD_RESOLUTION_TIERS) {
+            if (tierWidth <= rawMaxWidth && tierHeight <= rawMaxHeight) {
+                if (isPlayableAtCinemaRate(tierWidth, tierHeight)) {
+                    return tierWidth to tierHeight
+                }
+            }
+        }
+
+        return rawMaxWidth to rawMaxHeight
+    }
+
+    private fun detectMaxLevel(
+        mimeType: String,
+        profileLevels: Array<CodecProfileLevel>?,
+    ): Int? {
+        if (profileLevels.isNullOrEmpty()) return null
+        val levelMap =
+            when (mimeType) {
+                MediaFormat.MIMETYPE_VIDEO_HEVC -> HEVC_LEVEL_MAP
+                MediaFormat.MIMETYPE_VIDEO_AVC -> AVC_LEVEL_MAP
+                else -> return null
+            }
+        var maxLevel: Int? = null
+        for (profileLevel in profileLevels) {
+            for ((mask, jellyfinLevel) in levelMap) {
+                if ((profileLevel.level and mask) != 0) {
+                    if (maxLevel == null || jellyfinLevel > maxLevel) {
+                        maxLevel = jellyfinLevel
+                    }
+                }
+            }
+        }
+        return maxLevel
     }
 
     private fun isHardwareDecoder(info: MediaCodecInfo): Boolean {

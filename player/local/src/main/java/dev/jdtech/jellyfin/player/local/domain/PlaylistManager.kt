@@ -223,19 +223,72 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
         currentItemIndex = items.indexOfFirst { it.id == itemId }
     }
 
+    suspend fun reloadItemForForcedTranscoding(
+        currentItem: PlayerItem,
+        playbackPosition: Long,
+    ): PlayerItem? {
+        val sourceItem =
+            items.firstOrNull { it.id == currentItem.itemId }
+                ?: startItem?.takeIf { it.id == currentItem.itemId }
+                ?: return null
+        val reloaded =
+            try {
+                sourceItem.toPlayerItem(
+                    mediaSourceIndex = null,
+                    playbackPosition = playbackPosition,
+                    forceTranscoding = true,
+                    preferredMediaSourceId = currentItem.mediaSourceId,
+                )
+            } catch (e: Exception) {
+                Timber.e(e, "Failed to reload item %s for forced transcoding", currentItem.itemId)
+                return null
+            }
+        if (!reloaded.isTranscoding) {
+            Timber.w(
+                "Forced transcode reload for item %s did not return a transcoding stream",
+                currentItem.itemId,
+            )
+            return null
+        }
+        cachedPlayerItems[reloaded.itemId] = reloaded
+        loadedItemIds.add(reloaded.itemId)
+        return reloaded
+    }
+
     private suspend fun FindroidItem.toPlayerItem(
         mediaSourceIndex: Int?,
         playbackPosition: Long,
+        forceTranscoding: Boolean = false,
+        preferredMediaSourceId: String? = null,
     ): PlayerItem {
-        Timber.d("Converting FindroidItem ${this.id} to PlayerItem")
+        Timber.d(
+            "Converting FindroidItem ${this.id} to PlayerItem (forceTranscoding=$forceTranscoding)",
+        )
 
         val mediaSources =
-            repository.getMediaSources(id, includePath = true, allowTranscoding = true)
+            repository.getMediaSources(
+                id,
+                includePath = true,
+                allowTranscoding = true,
+                forceTranscoding = forceTranscoding,
+            )
         val mediaSource =
-            if (mediaSourceIndex == null) {
-                mediaSources.firstOrNull { it.type == FindroidSourceType.LOCAL } ?: mediaSources[0]
-            } else {
-                mediaSources[mediaSourceIndex]
+            when {
+                forceTranscoding -> {
+                    val remoteSources = mediaSources.filter { it.type == FindroidSourceType.REMOTE }
+                    remoteSources.firstOrNull {
+                        it.id == preferredMediaSourceId && it.isTranscoding
+                    }
+                        ?: remoteSources.firstOrNull { it.isTranscoding }
+                        ?: remoteSources.firstOrNull { it.id == preferredMediaSourceId }
+                        ?: remoteSources.firstOrNull()
+                        ?: mediaSources[0]
+                }
+                mediaSourceIndex == null -> {
+                    mediaSources.firstOrNull { it.type == FindroidSourceType.LOCAL }
+                        ?: mediaSources[0]
+                }
+                else -> mediaSources[mediaSourceIndex]
             }
         val externalSubtitles =
             mediaSource.mediaStreams

@@ -330,19 +330,28 @@ class JellyfinRepositoryImpl(
         itemId: UUID,
         includePath: Boolean,
         allowTranscoding: Boolean,
+        forceTranscoding: Boolean,
     ): List<FindroidSource> = apiCall {
+        val effectiveAllowTranscoding = allowTranscoding || forceTranscoding
+        val profileMode =
+            when {
+                forceTranscoding -> "FORCED_TRANSCODE"
+                effectiveAllowTranscoding -> "DYNAMIC"
+                else -> "DIRECT_PLAY_ALL"
+            }
         Timber.tag("DeviceProfile")
             .i(
-                "Requesting PlaybackInfo for item=%s (allowTranscoding=%s -> mode=%s)",
+                "Requesting PlaybackInfo for item=%s (allowTranscoding=%s, forceTranscoding=%s -> mode=%s)",
                 itemId,
-                allowTranscoding,
-                if (allowTranscoding) "DYNAMIC" else "DIRECT_PLAY_ALL",
+                effectiveAllowTranscoding,
+                forceTranscoding,
+                profileMode,
             )
         val deviceProfile =
-            if (allowTranscoding) {
-                DeviceProfileBuilder.buildDynamicProfile()
-            } else {
-                DeviceProfileBuilder.buildDirectPlayAllProfile()
+            when {
+                forceTranscoding -> DeviceProfileBuilder.buildForcedTranscodeProfile()
+                effectiveAllowTranscoding -> DeviceProfileBuilder.buildDynamicProfile()
+                else -> DeviceProfileBuilder.buildDirectPlayAllProfile()
             }
         val playbackInfo =
             jellyfinApi.mediaInfoApi
@@ -352,10 +361,10 @@ class JellyfinRepositoryImpl(
                         userId = jellyfinApi.userId!!,
                         deviceProfile = deviceProfile,
                         maxStreamingBitrate = DeviceProfileBuilder.DEFAULT_MAX_BITRATE,
-                        enableDirectPlay = true,
-                        enableDirectStream = allowTranscoding,
-                        enableTranscoding = allowTranscoding,
-                        allowVideoStreamCopy = true,
+                        enableDirectPlay = !forceTranscoding,
+                        enableDirectStream = effectiveAllowTranscoding && !forceTranscoding,
+                        enableTranscoding = effectiveAllowTranscoding,
+                        allowVideoStreamCopy = !forceTranscoding,
                         allowAudioStreamCopy = true,
                     ),
                 )
@@ -367,7 +376,7 @@ class JellyfinRepositoryImpl(
                     this@JellyfinRepositoryImpl,
                     itemId,
                     includePath,
-                    allowTranscoding = allowTranscoding,
+                    allowTranscoding = effectiveAllowTranscoding,
                     playSessionId = playbackInfo.playSessionId,
                 )
             },

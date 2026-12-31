@@ -13,6 +13,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.TrackSelectionParameters
@@ -125,10 +126,12 @@ constructor(
 
     private var trackResolutionState: TrackResolutionState? = null
     private var activePlaybackSession: ActivePlaybackSession? = null
+    private val transcodeFallbackAttemptedItemIds: MutableSet<UUID> = mutableSetOf()
     private var initJob: Job? = null
     private var transitionJob: Job? = null
     private var endOfItemJob: Job? = null
     private var subtitleDeferFallbackJob: Job? = null
+    private var errorFallbackJob: Job? = null
 
     var onBeforePlayerRelease: ((Player) -> Unit)? = null
     var onPlayerCreated: ((Player) -> Unit)? = null
@@ -292,6 +295,8 @@ constructor(
         transitionJob?.cancel()
         endOfItemJob?.cancel()
         subtitleDeferFallbackJob?.cancel()
+        errorFallbackJob?.cancel()
+        transcodeFallbackAttemptedItemIds.clear()
         initJob = viewModelScope.launch {
             val startItem =
                 try {
@@ -424,6 +429,7 @@ constructor(
         transitionJob?.cancel()
         endOfItemJob?.cancel()
         subtitleDeferFallbackJob?.cancel()
+        errorFallbackJob?.cancel()
         _uiState.update { it.copy(currentTrickplay = null) }
         playWhenReady = false
         playbackPosition = 0L
@@ -543,6 +549,7 @@ constructor(
         transitionJob?.cancel()
         endOfItemJob?.cancel()
         subtitleDeferFallbackJob?.cancel()
+        errorFallbackJob?.cancel()
         transitionJob = viewModelScope.launch {
             try {
                 val activePlayer = _player.value ?: return@launch
@@ -723,6 +730,72 @@ constructor(
             }
         }
         Timber.d("Changed player state to $stateString")
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        Timber.tag("PlayerError")
+            .w(
+                error,
+                "Player error code=%d (%s) backend=%s",
+                error.errorCode,
+                error.errorCodeName,
+                activeBackend,
+            )
+        if (!isDecoderPlaybackError(error)) return
+        val currentPlayer = _player.value ?: return
+        val currentItem = getCurrentPlayerItem(currentPlayer) ?: return
+        if (currentItem.isTranscoding || !currentItem.hasServerDefaults) return
+        if (!transcodeFallbackAttemptedItemIds.add(currentItem.itemId)) return
+
+        val resumePosition =
+            currentPlayer.currentPosition.coerceAtLeast(0L).takeIf { it > 0L }
+                ?: currentItem.playbackPosition.coerceAtLeast(0L)
+        Timber.tag("PlayerError")
+            .w(
+                "Hardware/MediaCodec decoder failed for item=%s (%s); retrying with forced server transcoding at %dms",
+                currentItem.itemId,
+                currentItem.name,
+                resumePosition,
+            )
+
+        snapshotActiveSessionProgress(currentPlayer)
+        activePlaybackSession?.let { previousSession ->
+            activePlaybackSession = null
+            stopPlaybackSessionAsync(previousSession)
+        }
+
+        errorFallbackJob?.cancel()
+        errorFallbackJob = viewModelScope.launch {
+            val transcodedItem =
+                playlistManager.reloadItemForForcedTranscoding(currentItem, resumePosition)
+                    ?: return@launch
+            if (_player.value !== currentPlayer) return@launch
+
+            val targetPlayer = ensurePlayerForItem(transcodedItem)
+            playlistManager.resetLoadedItems(transcodedItem)
+            items = mutableListOf(transcodedItem)
+            currentMediaItemIndex = 0
+            trackResolutionState = null
+            clearTrackSelectionOverrides(targetPlayer)
+            targetPlayer.setMediaItems(
+                listOf(transcodedItem.toMediaItem()),
+                0,
+                resumePosition,
+            )
+            targetPlayer.prepare()
+            targetPlayer.playWhenReady = playWhenReady && !isPausedInBackground
+        }
+    }
+
+    private fun isDecoderPlaybackError(error: PlaybackException): Boolean {
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> true
+            else -> false
+        }
     }
 
     override fun onCleared() {

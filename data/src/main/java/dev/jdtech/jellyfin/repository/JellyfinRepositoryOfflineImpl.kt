@@ -221,6 +221,7 @@ class JellyfinRepositoryOfflineImpl(
         itemId: UUID,
         includePath: Boolean,
         allowTranscoding: Boolean,
+        forceTranscoding: Boolean,
     ): List<FindroidSource> =
         withContext(Dispatchers.IO) {
             database.getSources(itemId).map { it.toFindroidSource(database) }

@@ -67,9 +67,78 @@ object DeviceProfileBuilder {
 
     private val cachedDynamicProfile: DeviceProfile by lazy { createDynamicProfile() }
 
+    private val cachedForcedTranscodeProfile: DeviceProfile by lazy {
+        DeviceProfile(
+            name = "Findroid Android (Fallback Transcode)",
+            maxStaticBitrate = DEFAULT_MAX_BITRATE,
+            maxStreamingBitrate = DEFAULT_MAX_BITRATE,
+            codecProfiles =
+                listOf(
+                    CodecProfile(
+                        type = CodecType.VIDEO,
+                        codec = "h264",
+                        conditions =
+                            listOf(
+                                ProfileCondition(
+                                    condition = ProfileConditionType.LESS_THAN_EQUAL,
+                                    property = ProfileConditionValue.WIDTH,
+                                    value = "1920",
+                                    isRequired = false,
+                                ),
+                                ProfileCondition(
+                                    condition = ProfileConditionType.LESS_THAN_EQUAL,
+                                    property = ProfileConditionValue.HEIGHT,
+                                    value = "1080",
+                                    isRequired = false,
+                                ),
+                                ProfileCondition(
+                                    condition = ProfileConditionType.LESS_THAN_EQUAL,
+                                    property = ProfileConditionValue.VIDEO_BIT_DEPTH,
+                                    value = "8",
+                                    isRequired = false,
+                                ),
+                            ),
+                        applyConditions = emptyList(),
+                    ),
+                ),
+            containerProfiles = emptyList(),
+            directPlayProfiles = emptyList(),
+            transcodingProfiles =
+                listOf(
+                    TranscodingProfile(
+                        container = "mp4",
+                        type = DlnaProfileType.VIDEO,
+                        videoCodec = "h264",
+                        audioCodec = TRANSCODE_AUDIO_CODECS,
+                        protocol = MediaStreamProtocol.HLS,
+                        context = EncodingContext.STREAMING,
+                        enableMpegtsM2TsMode = false,
+                        transcodeSeekInfo = TranscodeSeekInfo.AUTO,
+                        copyTimestamps = false,
+                        enableSubtitlesInManifest = false,
+                        minSegments = 1,
+                        segmentLength = 6,
+                        breakOnNonKeyFrames = true,
+                        conditions = emptyList(),
+                    ),
+                ),
+            subtitleProfiles =
+                buildList {
+                    EXTERNAL_SUBTITLE_FORMATS.forEach {
+                        add(SubtitleProfile(it, SubtitleDeliveryMethod.EXTERNAL))
+                    }
+                    ENCODE_SUBTITLE_FORMATS.forEach {
+                        add(SubtitleProfile(it, SubtitleDeliveryMethod.ENCODE))
+                    }
+                },
+        )
+    }
+
     fun buildDirectPlayAllProfile(): DeviceProfile = cachedDirectPlayAllProfile
 
     fun buildDynamicProfile(): DeviceProfile = cachedDynamicProfile
+
+    fun buildForcedTranscodeProfile(): DeviceProfile = cachedForcedTranscodeProfile
 
     private fun createDynamicProfile(): DeviceProfile {
         val capabilities = HardwareCodecCapabilities.getCapabilities()
@@ -111,6 +180,16 @@ object DeviceProfileBuilder {
                             isRequired = false,
                         ),
                     )
+                    if (cap.maxLevel != null) {
+                        add(
+                            ProfileCondition(
+                                condition = ProfileConditionType.LESS_THAN_EQUAL,
+                                property = ProfileConditionValue.VIDEO_LEVEL,
+                                value = cap.maxLevel.toString(),
+                                isRequired = false,
+                            ),
+                        )
+                    }
                     if (!cap.supports10Bit) {
                         add(
                             ProfileCondition(
@@ -125,10 +204,11 @@ object DeviceProfileBuilder {
 
                 Timber.tag(TAG)
                     .i(
-                        "Dynamic CodecProfile: codec=%s maxWidth<=%d maxHeight<=%d bitDepthCap=%s (decoders=%s)",
+                        "Dynamic CodecProfile: codec=%s maxWidth<=%d maxHeight<=%d maxLevel<=%s bitDepthCap=%s (decoders=%s)",
                         cap.jellyfinCodec,
                         cap.maxWidth,
                         cap.maxHeight,
+                        cap.maxLevel,
                         if (cap.supports10Bit) "10bit+" else "8bit",
                         cap.decoders.map { it.name },
                     )
