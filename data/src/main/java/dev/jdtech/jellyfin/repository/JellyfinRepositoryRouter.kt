@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemFields
+import org.jellyfin.sdk.model.api.PlayMethod
 import org.jellyfin.sdk.model.api.PublicSystemInfo
 import org.jellyfin.sdk.model.api.UserConfiguration
 
@@ -193,9 +194,13 @@ class JellyfinRepositoryRouter(
             getEpisodes(seriesId, seasonId, fields, startItemId, limit, offline)
         }
 
-    override suspend fun getMediaSources(itemId: UUID, includePath: Boolean): List<FindroidSource> =
+    override suspend fun getMediaSources(
+        itemId: UUID,
+        includePath: Boolean,
+        allowTranscoding: Boolean,
+    ): List<FindroidSource> =
         withOfflineFallback(acceptFallback = { it.isNotEmpty() }) {
-            getMediaSources(itemId, includePath)
+            getMediaSources(itemId, includePath, allowTranscoding)
         }
 
     override suspend fun getStreamUrl(itemId: UUID, mediaSourceId: String): String =
@@ -215,19 +220,40 @@ class JellyfinRepositoryRouter(
 
     override suspend fun postCapabilities() = repository().postCapabilities()
 
-    override suspend fun postPlaybackStart(itemId: UUID) = repository().postPlaybackStart(itemId)
+    override suspend fun postPlaybackStart(
+        itemId: UUID,
+        mediaSourceId: String?,
+        playSessionId: String?,
+        playMethod: PlayMethod,
+    ) = repository().postPlaybackStart(itemId, mediaSourceId, playSessionId, playMethod)
 
     override suspend fun postPlaybackStop(
         itemId: UUID,
         positionTicks: Long,
         playedPercentage: Int,
-    ) = repository().postPlaybackStop(itemId, positionTicks, playedPercentage)
+        mediaSourceId: String?,
+        playSessionId: String?,
+    ) =
+        repository()
+            .postPlaybackStop(itemId, positionTicks, playedPercentage, mediaSourceId, playSessionId)
 
     override suspend fun postPlaybackProgress(
         itemId: UUID,
         positionTicks: Long,
         isPaused: Boolean,
-    ) = repository().postPlaybackProgress(itemId, positionTicks, isPaused)
+        mediaSourceId: String?,
+        playSessionId: String?,
+        playMethod: PlayMethod,
+    ) =
+        repository()
+            .postPlaybackProgress(
+                itemId,
+                positionTicks,
+                isPaused,
+                mediaSourceId,
+                playSessionId,
+                playMethod,
+            )
 
     override suspend fun markAsFavorite(itemId: UUID) = repository().markAsFavorite(itemId)
 

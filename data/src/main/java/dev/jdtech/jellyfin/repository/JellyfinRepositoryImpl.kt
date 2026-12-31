@@ -8,6 +8,7 @@ import dev.jdtech.jellyfin.api.JellyfinApi
 import dev.jdtech.jellyfin.connectivity.ConnectivityMonitor
 import dev.jdtech.jellyfin.connectivity.isNetworkUnreachable
 import dev.jdtech.jellyfin.database.ServerDatabaseDao
+import dev.jdtech.jellyfin.media.DeviceProfileBuilder
 import dev.jdtech.jellyfin.models.FindroidCollection
 import dev.jdtech.jellyfin.models.FindroidEpisode
 import dev.jdtech.jellyfin.models.FindroidItem
@@ -38,7 +39,6 @@ import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.DeviceOptionsDto
-import org.jellyfin.sdk.model.api.DeviceProfile
 import org.jellyfin.sdk.model.api.GeneralCommandType
 import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.ItemFilter
@@ -53,8 +53,6 @@ import org.jellyfin.sdk.model.api.PlaybackStopInfo
 import org.jellyfin.sdk.model.api.PublicSystemInfo
 import org.jellyfin.sdk.model.api.RepeatMode
 import org.jellyfin.sdk.model.api.SortOrder as ItemSortOrder
-import org.jellyfin.sdk.model.api.SubtitleDeliveryMethod
-import org.jellyfin.sdk.model.api.SubtitleProfile
 import org.jellyfin.sdk.model.api.UserConfiguration
 import timber.log.Timber
 
@@ -328,40 +326,55 @@ class JellyfinRepositoryImpl(
             }
         }
 
-    override suspend fun getMediaSources(itemId: UUID, includePath: Boolean): List<FindroidSource> =
-        apiCall {
-            val sources = mutableListOf<FindroidSource>()
-            sources.addAll(
-                jellyfinApi.mediaInfoApi
-                    .getPostedPlaybackInfo(
-                        itemId,
-                        PlaybackInfoDto(
-                            userId = jellyfinApi.userId!!,
-                            deviceProfile =
-                                DeviceProfile(
-                                    name = "Direct play all",
-                                    maxStaticBitrate = 1_000_000_000,
-                                    maxStreamingBitrate = 1_000_000_000,
-                                    codecProfiles = emptyList(),
-                                    containerProfiles = emptyList(),
-                                    directPlayProfiles = emptyList(),
-                                    transcodingProfiles = emptyList(),
-                                    subtitleProfiles =
-                                        listOf(
-                                            SubtitleProfile("srt", SubtitleDeliveryMethod.EXTERNAL),
-                                            SubtitleProfile("ass", SubtitleDeliveryMethod.EXTERNAL),
-                                        ),
-                                ),
-                            maxStreamingBitrate = 1_000_000_000,
-                        ),
-                    )
-                    .content
-                    .mediaSources
-                    .map { it.toFindroidSource(this@JellyfinRepositoryImpl, itemId, includePath) },
+    override suspend fun getMediaSources(
+        itemId: UUID,
+        includePath: Boolean,
+        allowTranscoding: Boolean,
+    ): List<FindroidSource> = apiCall {
+        Timber.tag("DeviceProfile")
+            .i(
+                "Requesting PlaybackInfo for item=%s (allowTranscoding=%s -> mode=%s)",
+                itemId,
+                allowTranscoding,
+                if (allowTranscoding) "DYNAMIC" else "DIRECT_PLAY_ALL",
             )
-            sources.addAll(database.getSources(itemId).map { it.toFindroidSource(database) })
-            sources
-        }
+        val deviceProfile =
+            if (allowTranscoding) {
+                DeviceProfileBuilder.buildDynamicProfile()
+            } else {
+                DeviceProfileBuilder.buildDirectPlayAllProfile()
+            }
+        val playbackInfo =
+            jellyfinApi.mediaInfoApi
+                .getPostedPlaybackInfo(
+                    itemId,
+                    PlaybackInfoDto(
+                        userId = jellyfinApi.userId!!,
+                        deviceProfile = deviceProfile,
+                        maxStreamingBitrate = DeviceProfileBuilder.DEFAULT_MAX_BITRATE,
+                        enableDirectPlay = true,
+                        enableDirectStream = allowTranscoding,
+                        enableTranscoding = allowTranscoding,
+                        allowVideoStreamCopy = true,
+                        allowAudioStreamCopy = true,
+                    ),
+                )
+                .content
+        val sources = mutableListOf<FindroidSource>()
+        sources.addAll(
+            playbackInfo.mediaSources.map {
+                it.toFindroidSource(
+                    this@JellyfinRepositoryImpl,
+                    itemId,
+                    includePath,
+                    allowTranscoding = allowTranscoding,
+                    playSessionId = playbackInfo.playSessionId,
+                )
+            },
+        )
+        sources.addAll(database.getSources(itemId).map { it.toFindroidSource(database) })
+        sources
+    }
 
     override suspend fun getStreamUrl(itemId: UUID, mediaSourceId: String): String =
         withContext(Dispatchers.IO) {
@@ -442,16 +455,29 @@ class JellyfinRepositoryImpl(
         }
     }
 
-    override suspend fun postPlaybackStart(itemId: UUID) {
-        Timber.d("Sending start $itemId")
+    override suspend fun postPlaybackStart(
+        itemId: UUID,
+        mediaSourceId: String?,
+        playSessionId: String?,
+        playMethod: PlayMethod,
+    ) {
+        Timber.d(
+            "Sending start %s (playMethod=%s, mediaSourceId=%s, playSessionId=%s)",
+            itemId,
+            playMethod,
+            mediaSourceId,
+            playSessionId,
+        )
         apiCall {
             jellyfinApi.sessionApi.reportPlaybackStart(
                 PlaybackStartInfo(
                     itemId = itemId,
+                    mediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() },
+                    playSessionId = playSessionId?.takeIf { it.isNotBlank() },
                     canSeek = true,
                     isPaused = false,
                     isMuted = false,
-                    playMethod = PlayMethod.DIRECT_PLAY,
+                    playMethod = playMethod,
                     repeatMode = RepeatMode.REPEAT_NONE,
                     playbackOrder = PlaybackOrder.DEFAULT,
                 ),
@@ -463,8 +489,28 @@ class JellyfinRepositoryImpl(
         itemId: UUID,
         positionTicks: Long,
         playedPercentage: Int,
+        mediaSourceId: String?,
+        playSessionId: String?,
     ) {
-        Timber.d("Sending stop $itemId")
+        Timber.d(
+            "Sending stop %s (mediaSourceId=%s, playSessionId=%s, playedPercentage=%d)",
+            itemId,
+            mediaSourceId,
+            playSessionId,
+            playedPercentage,
+        )
+        val stopInfo =
+            PlaybackStopInfo(
+                itemId = itemId,
+                mediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() },
+                playSessionId = playSessionId?.takeIf { it.isNotBlank() },
+                positionTicks = if (playedPercentage >= 0) positionTicks else null,
+                failed = false,
+            )
+        if (playedPercentage < 0) {
+            apiCall { jellyfinApi.sessionApi.reportPlaybackStopped(stopInfo) }
+            return
+        }
         withContext(Dispatchers.IO) {
             when {
                 playedPercentage < 10 -> {
@@ -480,15 +526,7 @@ class JellyfinRepositoryImpl(
                     database.setPlayed(jellyfinApi.userId!!, itemId, false)
                 }
             }
-            syncApiCall(itemId) {
-                jellyfinApi.sessionApi.reportPlaybackStopped(
-                    PlaybackStopInfo(
-                        itemId = itemId,
-                        positionTicks = positionTicks,
-                        failed = false,
-                    ),
-                )
-            }
+            syncApiCall(itemId) { jellyfinApi.sessionApi.reportPlaybackStopped(stopInfo) }
         }
     }
 
@@ -496,18 +534,28 @@ class JellyfinRepositoryImpl(
         itemId: UUID,
         positionTicks: Long,
         isPaused: Boolean,
+        mediaSourceId: String?,
+        playSessionId: String?,
+        playMethod: PlayMethod,
     ) {
-        Timber.d("Posting progress of $itemId, position: $positionTicks")
+        Timber.d(
+            "Posting progress of %s, position: %d (playMethod=%s)",
+            itemId,
+            positionTicks,
+            playMethod,
+        )
         withContext(Dispatchers.IO) {
             database.setPlaybackPositionTicks(itemId, jellyfinApi.userId!!, positionTicks)
             syncApiCall(itemId) {
                 jellyfinApi.sessionApi.reportPlaybackProgress(
                     PlaybackProgressInfo(
                         itemId = itemId,
+                        mediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() },
+                        playSessionId = playSessionId?.takeIf { it.isNotBlank() },
                         canSeek = true,
                         isPaused = isPaused,
                         isMuted = false,
-                        playMethod = PlayMethod.DIRECT_PLAY,
+                        playMethod = playMethod,
                         repeatMode = RepeatMode.REPEAT_NONE,
                         playbackOrder = PlaybackOrder.DEFAULT,
                         positionTicks = positionTicks,
