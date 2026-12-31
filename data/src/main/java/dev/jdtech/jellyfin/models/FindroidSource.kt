@@ -19,6 +19,7 @@ data class FindroidSource(
     val defaultAudioStreamIndex: Int? = null,
     val defaultSubtitleStreamIndex: Int? = null,
     val isTranscoding: Boolean = false,
+    val playSessionId: String? = null,
 )
 
 suspend fun MediaSourceInfo.toFindroidSource(
@@ -26,6 +27,7 @@ suspend fun MediaSourceInfo.toFindroidSource(
     itemId: UUID,
     includePath: Boolean = false,
     allowTranscoding: Boolean = false,
+    playSessionId: String? = null,
 ): FindroidSource {
     val shouldTranscode =
         includePath && allowTranscoding && !supportsDirectPlay && !transcodingUrl.isNullOrBlank()
@@ -77,6 +79,7 @@ suspend fun MediaSourceInfo.toFindroidSource(
         defaultAudioStreamIndex = defaultAudioStreamIndex,
         defaultSubtitleStreamIndex = defaultSubtitleStreamIndex,
         isTranscoding = shouldTranscode,
+        playSessionId = playSessionId?.takeIf { it.isNotBlank() },
     )
 }
 

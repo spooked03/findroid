@@ -338,6 +338,7 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
             videoHeight = videoStream?.height,
             isHdr = isHdr,
             isTranscoding = mediaSource.isTranscoding,
+            playSessionId = mediaSource.playSessionId,
             defaultAudioStreamIndex = mediaSource.defaultAudioStreamIndex,
             defaultSubtitleStreamIndex = mediaSource.defaultSubtitleStreamIndex,
             hasServerDefaults = mediaSource.type == FindroidSourceType.REMOTE,

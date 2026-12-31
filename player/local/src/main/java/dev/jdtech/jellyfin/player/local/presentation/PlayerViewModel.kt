@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jellyfin.sdk.model.api.BaseItemKind
+import org.jellyfin.sdk.model.api.PlayMethod
 import timber.log.Timber
 
 @HiltViewModel
@@ -356,6 +357,7 @@ constructor(
     @OptIn(DelicateCoroutinesApi::class)
     private fun releasePlayer() {
         val currentPlayer = _player.value
+        val currentItem = currentPlayer?.let { getCurrentPlayerItem(it) }
         val mediaId = currentPlayer?.currentMediaItem?.mediaId
         val position = currentPlayer?.currentPosition ?: 0L
         val duration = currentPlayer?.duration ?: C.TIME_UNSET
@@ -365,9 +367,11 @@ constructor(
                 if (mediaId != null && duration != C.TIME_UNSET) {
                     Timber.d("Sending playback stop")
                     repository.postPlaybackStop(
-                        UUID.fromString(mediaId),
-                        position.times(10000),
-                        position.div(duration.toFloat()).times(100).toInt(),
+                        itemId = UUID.fromString(mediaId),
+                        positionTicks = position.times(10000),
+                        playedPercentage = position.div(duration.toFloat()).times(100).toInt(),
+                        mediaSourceId = currentItem?.mediaSourceId,
+                        playSessionId = currentItem?.playSessionId,
                     )
                 }
             } catch (e: Exception) {
@@ -403,11 +407,15 @@ constructor(
                     currentPlayer.currentMediaItem!!.mediaId.isNotEmpty()
             ) {
                 val itemId = UUID.fromString(currentPlayer.currentMediaItem!!.mediaId)
+                val currentItem = getCurrentPlayerItem(currentPlayer)
                 try {
                     repository.postPlaybackProgress(
-                        itemId,
-                        currentPlayer.currentPosition.times(10000),
-                        !currentPlayer.isPlaying,
+                        itemId = itemId,
+                        positionTicks = currentPlayer.currentPosition.times(10000),
+                        isPaused = !currentPlayer.isPlaying,
+                        mediaSourceId = currentItem?.mediaSourceId,
+                        playSessionId = currentItem?.playSessionId,
+                        playMethod = currentItem?.playMethod() ?: PlayMethod.DIRECT_PLAY,
                     )
                 } catch (e: Exception) {
                     Timber.e(e)
@@ -530,7 +538,12 @@ constructor(
                     )
                 }
 
-                repository.postPlaybackStart(item.itemId)
+                repository.postPlaybackStart(
+                    itemId = item.itemId,
+                    mediaSourceId = item.mediaSourceId,
+                    playSessionId = item.playSessionId,
+                    playMethod = item.playMethod(),
+                )
                 if (activePlayer !== _player.value) return@launch
 
                 if (segmentsSkipButton || segmentsAutoSkip) {
@@ -592,15 +605,18 @@ constructor(
             endOfItemJob = viewModelScope.launch {
                 val activePlayer = _player.value ?: return@launch
                 if (activePlayer !== currentPlayer) return@launch
+                val currentItem = getCurrentPlayerItem(activePlayer)
                 val mediaId = activePlayer.currentMediaItem?.mediaId
                 val position = activePlayer.currentPosition
                 val duration = activePlayer.duration
                 try {
                     if (mediaId != null && duration > 0L) {
                         repository.postPlaybackStop(
-                            UUID.fromString(mediaId),
-                            position.times(10000),
-                            position.div(duration.toFloat()).times(100).toInt(),
+                            itemId = UUID.fromString(mediaId),
+                            positionTicks = position.times(10000),
+                            playedPercentage = position.div(duration.toFloat()).times(100).toInt(),
+                            mediaSourceId = currentItem?.mediaSourceId,
+                            playSessionId = currentItem?.playSessionId,
                         )
                     }
                 } catch (e: CancellationException) {
@@ -807,6 +823,9 @@ constructor(
         val itemKey = legacyTrackSelectionScopeKey()
         return if (userId != null) "${userId}_$itemKey" else itemKey
     }
+
+    private fun PlayerItem.playMethod(): PlayMethod =
+        if (isTranscoding) PlayMethod.TRANSCODE else PlayMethod.DIRECT_PLAY
 
     private fun getCurrentPlayerItem(currentPlayer: Player): PlayerItem? {
         val mediaId = currentPlayer.currentMediaItem?.mediaId ?: return null

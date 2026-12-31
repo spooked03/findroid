@@ -344,8 +344,7 @@ class JellyfinRepositoryImpl(
             } else {
                 DeviceProfileBuilder.buildDirectPlayAllProfile()
             }
-        val sources = mutableListOf<FindroidSource>()
-        sources.addAll(
+        val playbackInfo =
             jellyfinApi.mediaInfoApi
                 .getPostedPlaybackInfo(
                     itemId,
@@ -356,15 +355,17 @@ class JellyfinRepositoryImpl(
                     ),
                 )
                 .content
-                .mediaSources
-                .map {
-                    it.toFindroidSource(
-                        this@JellyfinRepositoryImpl,
-                        itemId,
-                        includePath,
-                        allowTranscoding = allowTranscoding,
-                    )
-                },
+        val sources = mutableListOf<FindroidSource>()
+        sources.addAll(
+            playbackInfo.mediaSources.map {
+                it.toFindroidSource(
+                    this@JellyfinRepositoryImpl,
+                    itemId,
+                    includePath,
+                    allowTranscoding = allowTranscoding,
+                    playSessionId = playbackInfo.playSessionId,
+                )
+            },
         )
         sources.addAll(database.getSources(itemId).map { it.toFindroidSource(database) })
         sources
@@ -449,16 +450,29 @@ class JellyfinRepositoryImpl(
         }
     }
 
-    override suspend fun postPlaybackStart(itemId: UUID) {
-        Timber.d("Sending start $itemId")
+    override suspend fun postPlaybackStart(
+        itemId: UUID,
+        mediaSourceId: String?,
+        playSessionId: String?,
+        playMethod: PlayMethod,
+    ) {
+        Timber.d(
+            "Sending start %s (playMethod=%s, mediaSourceId=%s, playSessionId=%s)",
+            itemId,
+            playMethod,
+            mediaSourceId,
+            playSessionId,
+        )
         apiCall {
             jellyfinApi.sessionApi.reportPlaybackStart(
                 PlaybackStartInfo(
                     itemId = itemId,
+                    mediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() },
+                    playSessionId = playSessionId?.takeIf { it.isNotBlank() },
                     canSeek = true,
                     isPaused = false,
                     isMuted = false,
-                    playMethod = PlayMethod.DIRECT_PLAY,
+                    playMethod = playMethod,
                     repeatMode = RepeatMode.REPEAT_NONE,
                     playbackOrder = PlaybackOrder.DEFAULT,
                 ),
@@ -470,8 +484,15 @@ class JellyfinRepositoryImpl(
         itemId: UUID,
         positionTicks: Long,
         playedPercentage: Int,
+        mediaSourceId: String?,
+        playSessionId: String?,
     ) {
-        Timber.d("Sending stop $itemId")
+        Timber.d(
+            "Sending stop %s (mediaSourceId=%s, playSessionId=%s)",
+            itemId,
+            mediaSourceId,
+            playSessionId,
+        )
         withContext(Dispatchers.IO) {
             when {
                 playedPercentage < 10 -> {
@@ -491,6 +512,8 @@ class JellyfinRepositoryImpl(
                 jellyfinApi.sessionApi.reportPlaybackStopped(
                     PlaybackStopInfo(
                         itemId = itemId,
+                        mediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() },
+                        playSessionId = playSessionId?.takeIf { it.isNotBlank() },
                         positionTicks = positionTicks,
                         failed = false,
                     ),
@@ -503,18 +526,28 @@ class JellyfinRepositoryImpl(
         itemId: UUID,
         positionTicks: Long,
         isPaused: Boolean,
+        mediaSourceId: String?,
+        playSessionId: String?,
+        playMethod: PlayMethod,
     ) {
-        Timber.d("Posting progress of $itemId, position: $positionTicks")
+        Timber.d(
+            "Posting progress of %s, position: %d (playMethod=%s)",
+            itemId,
+            positionTicks,
+            playMethod,
+        )
         withContext(Dispatchers.IO) {
             database.setPlaybackPositionTicks(itemId, jellyfinApi.userId!!, positionTicks)
             syncApiCall(itemId) {
                 jellyfinApi.sessionApi.reportPlaybackProgress(
                     PlaybackProgressInfo(
                         itemId = itemId,
+                        mediaSourceId = mediaSourceId?.takeIf { it.isNotBlank() },
+                        playSessionId = playSessionId?.takeIf { it.isNotBlank() },
                         canSeek = true,
                         isPaused = isPaused,
                         isMuted = false,
-                        playMethod = PlayMethod.DIRECT_PLAY,
+                        playMethod = playMethod,
                         repeatMode = RepeatMode.REPEAT_NONE,
                         playbackOrder = PlaybackOrder.DEFAULT,
                         positionTicks = positionTicks,

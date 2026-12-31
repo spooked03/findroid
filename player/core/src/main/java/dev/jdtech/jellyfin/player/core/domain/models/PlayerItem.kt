@@ -22,6 +22,7 @@ data class PlayerItem(
     val videoHeight: Int? = null,
     val isHdr: Boolean = false,
     val isTranscoding: Boolean = false,
+    val playSessionId: String? = null,
     val defaultAudioStreamIndex: Int? = null,
     val defaultSubtitleStreamIndex: Int? = null,
     val hasServerDefaults: Boolean = false,
