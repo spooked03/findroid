@@ -38,9 +38,11 @@ import dev.jdtech.jellyfin.settings.domain.Constants
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.ceil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -106,9 +108,16 @@ constructor(
         var subtitleResolved: Boolean = false,
         var userOverrodeAudio: Boolean = false,
         var userOverrodeSubtitle: Boolean = false,
+        var externalSubtitlesSettled: Boolean = false,
     )
 
     private var trackResolutionState: TrackResolutionState? = null
+    private var initJob: Job? = null
+    private var transitionJob: Job? = null
+    private var subtitleDeferFallbackJob: Job? = null
+
+    var onBeforePlayerRelease: ((Player) -> Unit)? = null
+    var onPlayerCreated: ((Player) -> Unit)? = null
 
     var playWhenReady = true
     var isPausedInBackground = false
@@ -238,7 +247,11 @@ constructor(
         )
 
         existingPlayer?.removeListener(this)
+        existingPlayer?.playWhenReady = false
+        existingPlayer?.let { onBeforePlayerRelease?.invoke(it) }
         existingPlayer?.release()
+        subtitleDeferFallbackJob?.cancel()
+        subtitleDeferFallbackJob = null
         trackResolutionState = null
 
         val newPlayer = buildPlayer(targetBackend)
@@ -248,11 +261,15 @@ constructor(
         }
         activeBackend = targetBackend
         _player.value = newPlayer
+        onPlayerCreated?.invoke(newPlayer)
         return newPlayer
     }
 
     fun initializePlayer(itemId: UUID, itemKind: String, startFromBeginning: Boolean) {
-        viewModelScope.launch {
+        initJob?.cancel()
+        transitionJob?.cancel()
+        subtitleDeferFallbackJob?.cancel()
+        initJob = viewModelScope.launch {
             val startItem =
                 try {
                     playlistManager.getInitialItem(
@@ -261,6 +278,8 @@ constructor(
                         mediaSourceIndex = null,
                         startFromBeginning = startFromBeginning,
                     )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Timber.e(e)
                     Toast.makeText(application, e.localizedMessage, Toast.LENGTH_LONG).show()
@@ -347,12 +366,18 @@ constructor(
             }
         }
 
+        initJob?.cancel()
+        transitionJob?.cancel()
+        subtitleDeferFallbackJob?.cancel()
         _uiState.update { it.copy(currentTrickplay = null) }
         playWhenReady = false
         playbackPosition = 0L
         currentMediaItemIndex = 0
         currentPlayer?.removeListener(this)
+        currentPlayer?.let { onBeforePlayerRelease?.invoke(it) }
         currentPlayer?.release()
+        onBeforePlayerRelease = null
+        onPlayerCreated = null
         trackResolutionState = null
         _player.value = null
         activeBackend = null
@@ -449,80 +474,89 @@ constructor(
                 clearTrackSelectionOverrides(currentPlayer)
             }
         }
-        viewModelScope.launch {
+        transitionJob?.cancel()
+        subtitleDeferFallbackJob?.cancel()
+        transitionJob = viewModelScope.launch {
             try {
                 val activePlayer = _player.value ?: return@launch
-                items
-                    .first { it.itemId.toString() == activePlayer.currentMediaItem?.mediaId }
-                    .let { item ->
-                        val targetBackend =
-                            PlayerBackendSelector.selectBackend(configuredBackend, item)
-                        if (targetBackend != activeBackend) {
-                            val newPlayer = ensurePlayerForItem(item)
-                            playlistManager.resetLoadedItems(item)
-                            items = mutableListOf(item)
-                            currentMediaItemIndex = 0
-                            newPlayer.setMediaItems(
-                                listOf(item.toMediaItem()),
-                                0,
-                                item.playbackPosition,
-                            )
-                            newPlayer.prepare()
-                            newPlayer.playWhenReady = playWhenReady && !isPausedInBackground
-                            return@launch
+                val item =
+                    items.firstOrNull {
+                        it.itemId.toString() == activePlayer.currentMediaItem?.mediaId
+                    } ?: return@launch
+
+                val targetBackend = PlayerBackendSelector.selectBackend(configuredBackend, item)
+                if (targetBackend != activeBackend) {
+                    val newPlayer = ensurePlayerForItem(item)
+                    playlistManager.resetLoadedItems(item)
+                    items = mutableListOf(item)
+                    currentMediaItemIndex = 0
+                    newPlayer.setMediaItems(
+                        listOf(item.toMediaItem()),
+                        0,
+                        item.playbackPosition,
+                    )
+                    newPlayer.prepare()
+                    newPlayer.playWhenReady = playWhenReady && !isPausedInBackground
+                    return@launch
+                }
+
+                val itemTitle =
+                    if (item.parentIndexNumber != null && item.indexNumber != null) {
+                        if (item.indexNumberEnd == null) {
+                            "S${item.parentIndexNumber}:E${item.indexNumber} - ${item.name}"
+                        } else {
+                            "S${item.parentIndexNumber}:E${item.indexNumber}-${item.indexNumberEnd} - ${item.name}"
                         }
-
-                        val itemTitle =
-                            if (item.parentIndexNumber != null && item.indexNumber != null) {
-                                if (item.indexNumberEnd == null) {
-                                    "S${item.parentIndexNumber}:E${item.indexNumber} - ${item.name}"
-                                } else {
-                                    "S${item.parentIndexNumber}:E${item.indexNumber}-${item.indexNumberEnd} - ${item.name}"
-                                }
-                            } else {
-                                item.name
-                            }
-                        _uiState.update {
-                            it.copy(
-                                currentItemTitle = itemTitle,
-                                currentSegment = null,
-                                currentChapters = item.chapters,
-                                fileLoaded = false,
-                            )
-                        }
-
-                        repository.postPlaybackStart(item.itemId)
-
-                        if (segmentsSkipButton || segmentsAutoSkip) {
-                            getSegments(item.itemId)
-                        }
-
-                        if (appPreferences.getValue(appPreferences.playerTrickplay)) {
-                            getTrickplay(item)
-                        }
-
-                        playlistManager.setCurrentMediaItemIndex(item.itemId)
-
-                        val previousItem = playlistManager.getPreviousPlayerItem()
-                        if (previousItem != null) {
-                            items.add(activePlayer.currentMediaItemIndex, previousItem)
-                            activePlayer.addMediaItem(
-                                activePlayer.currentMediaItemIndex,
-                                previousItem.toMediaItem(),
-                            )
-                        }
-
-                        val nextItem = playlistManager.getNextPlayerItem()
-                        if (nextItem != null) {
-                            items.add(activePlayer.currentMediaItemIndex + 1, nextItem)
-                            activePlayer.addMediaItem(
-                                activePlayer.currentMediaItemIndex + 1,
-                                nextItem.toMediaItem(),
-                            )
-                        }
-
-                        Timber.tag("PlayerItems").d(items.map { it.indexNumber }.toString())
+                    } else {
+                        item.name
                     }
+                _uiState.update {
+                    it.copy(
+                        currentItemTitle = itemTitle,
+                        currentSegment = null,
+                        currentChapters = item.chapters,
+                        fileLoaded = false,
+                    )
+                }
+
+                repository.postPlaybackStart(item.itemId)
+                if (activePlayer !== _player.value) return@launch
+
+                if (segmentsSkipButton || segmentsAutoSkip) {
+                    getSegments(item.itemId)
+                    if (activePlayer !== _player.value) return@launch
+                }
+
+                if (appPreferences.getValue(appPreferences.playerTrickplay)) {
+                    getTrickplay(item)
+                    if (activePlayer !== _player.value) return@launch
+                }
+
+                playlistManager.setCurrentMediaItemIndex(item.itemId)
+
+                var currentIndex = items.indexOfFirst { it.itemId == item.itemId }
+                if (currentIndex < 0) return@launch
+
+                val previousItem = playlistManager.getPreviousPlayerItem()
+                if (activePlayer !== _player.value) return@launch
+                if (previousItem != null) {
+                    val insertIndex = currentIndex.coerceIn(0, items.size)
+                    items.add(insertIndex, previousItem)
+                    activePlayer.addMediaItem(insertIndex, previousItem.toMediaItem())
+                    currentIndex++
+                }
+
+                val nextItem = playlistManager.getNextPlayerItem()
+                if (activePlayer !== _player.value) return@launch
+                if (nextItem != null) {
+                    val insertIndex = (currentIndex + 1).coerceIn(0, items.size)
+                    items.add(insertIndex, nextItem)
+                    activePlayer.addMediaItem(insertIndex, nextItem.toMediaItem())
+                }
+
+                Timber.tag("PlayerItems").d(items.map { it.indexNumber }.toString())
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.e(e)
             }
@@ -531,6 +565,12 @@ constructor(
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         val currentPlayer = _player.value ?: return
+        if (
+            !isPausedInBackground &&
+                reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
+        ) {
+            this.playWhenReady = playWhenReady
+        }
         // Report playback stopped for current item and transition to the next one
         if (
             !playWhenReady &&
@@ -539,20 +579,27 @@ constructor(
         ) {
             viewModelScope.launch {
                 val activePlayer = _player.value ?: return@launch
+                if (activePlayer !== currentPlayer) return@launch
                 val mediaId = activePlayer.currentMediaItem?.mediaId
                 val position = activePlayer.currentPosition
                 val duration = activePlayer.duration
                 try {
-                    repository.postPlaybackStop(
-                        UUID.fromString(mediaId),
-                        position.times(10000),
-                        position.div(duration.toFloat()).times(100).toInt(),
-                    )
+                    if (mediaId != null && duration > 0L) {
+                        repository.postPlaybackStop(
+                            UUID.fromString(mediaId),
+                            position.times(10000),
+                            position.div(duration.toFloat()).times(100).toInt(),
+                        )
+                    }
                 } catch (e: Exception) {
                     Timber.e(e)
                 }
+                if (activePlayer !== _player.value || isPausedInBackground) return@launch
+                this@PlayerViewModel.playWhenReady = true
                 activePlayer.seekToNextMediaItem()
-                activePlayer.play()
+                if (activePlayer === _player.value && !isPausedInBackground) {
+                    activePlayer.play()
+                }
             }
         }
     }
@@ -593,21 +640,26 @@ constructor(
         if (state.audioResolved && state.subtitleResolved) return
 
         val scopeKey = currentItem.trackSelectionScopeKey()
-        val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO && it.isSupported }
-        val subtitleGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }
+        val legacyScopeKey = currentItem.legacyTrackSelectionScopeKey()
+        val allAudioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val audioGroups = allAudioGroups.filter { it.isSupported }
+        val allSubtitleGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+        val subtitleGroups = allSubtitleGroups.filter { it.isSupported }
 
         val currentParams = currentPlayer.trackSelectionParameters
         val builder = currentParams.buildUpon()
         var paramsChanged = false
 
         if (!state.audioResolved && !state.userOverrodeAudio && audioGroups.isNotEmpty()) {
-            val rememberedAudio = trackSelectionStore.getSelection(scopeKey, C.TRACK_TYPE_AUDIO)
+            val rememberedAudio =
+                trackSelectionStore.getSelection(scopeKey, C.TRACK_TYPE_AUDIO)
+                    ?: trackSelectionStore.getSelection(legacyScopeKey, C.TRACK_TYPE_AUDIO)
             val preferredAudio = appPreferences.getValue(appPreferences.preferredAudioLanguage)
             val resolution =
                 TrackSelectionResolver.resolveTrackSelection(
                     trackType = C.TRACK_TYPE_AUDIO,
                     item = currentItem,
-                    availableGroups = audioGroups,
+                    availableGroups = allAudioGroups,
                     rememberedSelection = rememberedAudio,
                     preferredLanguage = preferredAudio,
                 )
@@ -635,18 +687,39 @@ constructor(
                     it.type == C.TRACK_TYPE_TEXT
             }
         if (!state.subtitleResolved && !state.userOverrodeSubtitle && hasMediaTracks) {
-            val rememberedSubtitle = trackSelectionStore.getSelection(scopeKey, C.TRACK_TYPE_TEXT)
+            val rememberedSubtitle =
+                trackSelectionStore.getSelection(scopeKey, C.TRACK_TYPE_TEXT)
+                    ?: trackSelectionStore.getSelection(legacyScopeKey, C.TRACK_TYPE_TEXT)
             val preferredSubtitle =
                 appPreferences.getValue(appPreferences.preferredSubtitleLanguage)
+            val expectAsyncExternalSubtitles =
+                currentPlayer is MPVPlayer && !state.externalSubtitlesSettled
             val resolution =
                 TrackSelectionResolver.resolveTrackSelection(
                     trackType = C.TRACK_TYPE_TEXT,
                     item = currentItem,
-                    availableGroups = subtitleGroups,
+                    availableGroups = allSubtitleGroups,
                     rememberedSelection = rememberedSubtitle,
                     preferredLanguage = preferredSubtitle,
+                    expectAsyncExternalSubtitles = expectAsyncExternalSubtitles,
                 )
-            if (resolution != ResolvedTrackSelection.Defer) {
+            if (resolution == ResolvedTrackSelection.Defer) {
+                if (expectAsyncExternalSubtitles && subtitleDeferFallbackJob?.isActive != true) {
+                    subtitleDeferFallbackJob = viewModelScope.launch {
+                        delay(EXTERNAL_SUBTITLE_DEFER_TIMEOUT_MS)
+                        if (
+                            _player.value === currentPlayer &&
+                                trackResolutionState === state &&
+                                !state.subtitleResolved
+                        ) {
+                            state.externalSubtitlesSettled = true
+                            onTracksChanged(currentPlayer.currentTracks)
+                        }
+                    }
+                }
+            } else {
+                subtitleDeferFallbackJob?.cancel()
+                subtitleDeferFallbackJob = null
                 state.subtitleResolved = true
                 if (
                     applyResolvedTrackSelection(
@@ -707,7 +780,13 @@ constructor(
         }
     }
 
-    private fun PlayerItem.trackSelectionScopeKey(): String = (seriesId ?: itemId).toString()
+    private fun PlayerItem.legacyTrackSelectionScopeKey(): String = (seriesId ?: itemId).toString()
+
+    private fun PlayerItem.trackSelectionScopeKey(): String {
+        val userId = runCatching { repository.getUserId() }.getOrNull()
+        val itemKey = legacyTrackSelectionScopeKey()
+        return if (userId != null) "${userId}_$itemKey" else itemKey
+    }
 
     private fun getCurrentPlayerItem(currentPlayer: Player): PlayerItem? {
         val mediaId = currentPlayer.currentMediaItem?.mediaId ?: return null
@@ -751,24 +830,25 @@ constructor(
         val currentPlayer = _player.value ?: return
         val currentItem = getCurrentPlayerItem(currentPlayer)
         val state = currentItem?.let { getOrCreateTrackResolutionState(currentPlayer, it.itemId) }
-        val supportedGroups =
-            currentPlayer.currentTracks.groups.filter { it.type == trackType && it.isSupported }
-
-        if (state != null) {
-            when (trackType) {
-                C.TRACK_TYPE_AUDIO -> {
-                    state.userOverrodeAudio = true
-                    state.audioResolved = true
-                }
-                C.TRACK_TYPE_TEXT -> {
-                    state.userOverrodeSubtitle = true
-                    state.subtitleResolved = true
-                }
-            }
-        }
+        val allTypeGroups = currentPlayer.currentTracks.groups.filter { it.type == trackType }
+        val supportedGroups = allTypeGroups.filter { it.isSupported }
 
         // Index -1 equals disable track
         if (index == -1) {
+            if (state != null) {
+                when (trackType) {
+                    C.TRACK_TYPE_AUDIO -> {
+                        state.userOverrodeAudio = true
+                        state.audioResolved = true
+                    }
+                    C.TRACK_TYPE_TEXT -> {
+                        state.userOverrodeSubtitle = true
+                        state.subtitleResolved = true
+                        subtitleDeferFallbackJob?.cancel()
+                        subtitleDeferFallbackJob = null
+                    }
+                }
+            }
             currentPlayer.trackSelectionParameters =
                 currentPlayer.trackSelectionParameters
                     .buildUpon()
@@ -785,6 +865,20 @@ constructor(
             }
         } else {
             val selectedGroup = supportedGroups.getOrNull(index) ?: return
+            if (state != null) {
+                when (trackType) {
+                    C.TRACK_TYPE_AUDIO -> {
+                        state.userOverrodeAudio = true
+                        state.audioResolved = true
+                    }
+                    C.TRACK_TYPE_TEXT -> {
+                        state.userOverrodeSubtitle = true
+                        state.subtitleResolved = true
+                        subtitleDeferFallbackJob?.cancel()
+                        subtitleDeferFallbackJob = null
+                    }
+                }
+            }
             currentPlayer.trackSelectionParameters =
                 currentPlayer.trackSelectionParameters
                     .buildUpon()
@@ -797,7 +891,7 @@ constructor(
                     TrackSelectionResolver.createRememberedSelection(
                         trackType = trackType,
                         item = currentItem,
-                        availableGroups = supportedGroups,
+                        availableGroups = allTypeGroups,
                         selectedIndex = index,
                     )
                 trackSelectionStore.saveSelection(
@@ -1001,6 +1095,10 @@ constructor(
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         super.onIsPlayingChanged(isPlaying)
         eventsChannel.trySend(PlayerEvents.IsPlayingChanged(isPlaying))
+    }
+
+    companion object {
+        private const val EXTERNAL_SUBTITLE_DEFER_TIMEOUT_MS = 2_500L
     }
 }
 

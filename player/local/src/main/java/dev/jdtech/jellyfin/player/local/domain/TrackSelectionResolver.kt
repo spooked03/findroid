@@ -116,7 +116,7 @@ object TrackSelectionResolver {
     ): RememberedTrackSelection {
         val candidates = buildCandidates(trackType, item, availableGroups)
         val candidate =
-            candidates.getOrNull(selectedIndex)
+            candidates.firstOrNull { it.groupIndex == selectedIndex }
                 ?: return RememberedTrackSelection(disabled = false, trackIndex = selectedIndex)
         return RememberedTrackSelection(
             disabled = false,
@@ -136,10 +136,12 @@ object TrackSelectionResolver {
         availableGroups: List<Tracks.Group>,
         rememberedSelection: RememberedTrackSelection?,
         preferredLanguage: String?,
+        expectAsyncExternalSubtitles: Boolean = false,
     ): ResolvedTrackSelection {
         val candidates = buildCandidates(trackType, item, availableGroups)
         val hasPendingExternalSubtitles =
-            trackType == C.TRACK_TYPE_TEXT &&
+            expectAsyncExternalSubtitles &&
+                trackType == C.TRACK_TYPE_TEXT &&
                 candidates.count { it.isExternal } < item.externalSubtitles.size
 
         // Priority 1: Locally remembered selection for seriesId (episodes) or itemId (movies)
@@ -186,7 +188,22 @@ object TrackSelectionResolver {
                         defaultCandidate == null &&
                         normalizeLanguage(defaultStream.language)?.primary ==
                             normalizedPreferred.primary
-                if (waitingForPreferredExternalDefault) {
+                val waitingForNonForcedExternal =
+                    hasPendingExternalSubtitles &&
+                        trackType == C.TRACK_TYPE_TEXT &&
+                        preferredMatch.isForced &&
+                        item.subtitleStreams.any { stream ->
+                            stream.isExternal &&
+                                !stream.isForced &&
+                                normalizeLanguage(stream.language)?.primary ==
+                                    normalizedPreferred.primary &&
+                                candidates.none { c ->
+                                    c.isExternal &&
+                                        stream.index != null &&
+                                        c.streamIndex == stream.index
+                                }
+                        }
+                if (waitingForPreferredExternalDefault || waitingForNonForcedExternal) {
                     return ResolvedTrackSelection.Defer
                 }
                 return ResolvedTrackSelection.Select(preferredMatch.groupIndex)
@@ -254,45 +271,53 @@ object TrackSelectionResolver {
         val embeddedStreams = streams.filter { !it.isExternal }
         val externalStreams = streams.filter { it.isExternal }
 
+        var supportedIndex = 0
         var embeddedOrdinalCounter = 0
         var externalOrdinalCounter = 0
 
-        return availableGroups.mapIndexed { groupIndex, group ->
+        val candidates = mutableListOf<CandidateTrack>()
+        for (group in availableGroups) {
             val format = group.mediaTrackGroup.getFormat(0)
             val marker = parseExternalMarker(group)
             val isExternal = trackType == C.TRACK_TYPE_TEXT && marker.isExternal
 
             val embeddedOrdinal: Int?
             val externalOrdinal: Int?
-            val matchedStream: PlayerStream?
 
             if (isExternal) {
                 embeddedOrdinal = null
                 externalOrdinal = externalOrdinalCounter++
-                val byIndex =
-                    marker.streamIndex?.let { idx ->
-                        externalStreams.firstOrNull { it.index == idx }
-                    }
-                val byPos = marker.externalPos?.let { pos -> externalStreams.getOrNull(pos) }
-                matchedStream = byIndex ?: byPos ?: externalStreams.getOrNull(externalOrdinal)
             } else {
                 embeddedOrdinal = embeddedOrdinalCounter++
                 externalOrdinal = null
-                matchedStream =
+            }
+
+            if (!group.isSupported) continue
+
+            val groupIndex = supportedIndex++
+            val matchedStream: PlayerStream? =
+                if (isExternal) {
+                    val byIndex =
+                        marker.streamIndex?.let { idx ->
+                            externalStreams.firstOrNull { it.index == idx }
+                        }
+                    val byPos = marker.externalPos?.let { pos -> externalStreams.getOrNull(pos) }
+                    byIndex ?: byPos ?: externalStreams.getOrNull(externalOrdinal!!)
+                } else {
                     findMatchingEmbeddedStream(
                         formatLanguage = format.language,
                         formatLabel = format.label,
                         formatCodec = normalizeCodec(format.codecs, format.sampleMimeType),
                         formatForced = (format.selectionFlags and C.SELECTION_FLAG_FORCED) != 0,
                         formatDefault = (format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0,
-                        embeddedOrdinal = embeddedOrdinal,
+                        embeddedOrdinal = embeddedOrdinal!!,
                         embeddedStreams = embeddedStreams,
                     )
-            }
+                }
 
             val language =
-                format.language?.takeIf { it.isNotBlank() }
-                    ?: matchedStream?.language?.takeIf { it.isNotBlank() }
+                format.language?.takeIf { normalizeLanguage(it) != null }
+                    ?: matchedStream?.language?.takeIf { normalizeLanguage(it) != null }
             val label =
                 if (isExternal && matchedStream != null) {
                     matchedStream.title.takeIf { it.isNotBlank() }
@@ -310,19 +335,22 @@ object TrackSelectionResolver {
                 ((format.selectionFlags and C.SELECTION_FLAG_FORCED) != 0) ||
                     (matchedStream?.isForced == true)
 
-            CandidateTrack(
-                groupIndex = groupIndex,
-                language = language,
-                label = label,
-                codec = codec,
-                streamIndex = marker.streamIndex ?: matchedStream?.index,
-                isExternal = isExternal,
-                isDefault = isDefault,
-                isForced = isForced,
-                embeddedOrdinal = embeddedOrdinal,
-                externalOrdinal = externalOrdinal,
+            candidates.add(
+                CandidateTrack(
+                    groupIndex = groupIndex,
+                    language = language,
+                    label = label,
+                    codec = codec,
+                    streamIndex = marker.streamIndex ?: matchedStream?.index,
+                    isExternal = isExternal,
+                    isDefault = isDefault,
+                    isForced = isForced,
+                    embeddedOrdinal = embeddedOrdinal,
+                    externalOrdinal = externalOrdinal,
+                ),
             )
         }
+        return candidates
     }
 
     private fun parseExternalMarker(group: Tracks.Group): ExternalMarker {
@@ -557,15 +585,22 @@ object TrackSelectionResolver {
                 }
             }
 
+            val labelsConflict =
+                rememberedLabel != null &&
+                    candidateLabel != null &&
+                    rememberedLabel != candidateLabel &&
+                    !rememberedLabel.contains(candidateLabel) &&
+                    !candidateLabel.contains(rememberedLabel)
+
             if (remembered.streamIndex != null && candidate.streamIndex == remembered.streamIndex) {
-                if (rememberedLang == null) {
+                if (rememberedLang == null && candidateLang == null && !labelsConflict) {
                     hasStrongAnchor = true
                 }
                 score += 60
             }
 
             if (remembered.trackIndex != null && candidate.groupIndex == remembered.trackIndex) {
-                if (rememberedLang == null && candidateLang == null) {
+                if (rememberedLang == null && candidateLang == null && !labelsConflict) {
                     hasStrongAnchor = true
                 }
                 score += 40
@@ -579,7 +614,7 @@ object TrackSelectionResolver {
             }
         }
 
-        return bestCandidate
+        return if (bestScore > 0) bestCandidate else null
     }
 
     private fun matchPreferredLanguage(
@@ -682,7 +717,10 @@ object TrackSelectionResolver {
             value in setOf("flac", "audio/flac") -> "flac"
             value in setOf("vorbis", "audio/vorbis") -> "vorbis"
             value in setOf("mp3", "audio/mpeg") -> "mp3"
-            value.startsWith("audio/") || value.startsWith("text/") -> value.substringAfter('/')
+            value.startsWith("audio/") || value.startsWith("text/") ->
+                value.substringAfter('/').takeIf {
+                    it.isNotBlank() && it != "null" && it != "unknown"
+                }
             else -> value
         }
     }

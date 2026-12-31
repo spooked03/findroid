@@ -798,6 +798,8 @@ private constructor(
         mpv.command(arrayOf("playlist-clear"))
         mpv.command(arrayOf("playlist-remove", "current"))
         internalMediaItems = mediaItems
+        currentMediaItemIndex = 0
+        oldMediaItem = null
         initialIndex = startWindowIndex
         initialSeekTo = startPositionMs
     }
@@ -810,14 +812,20 @@ private constructor(
      * @param mediaItems The [MediaItems][MediaItem] to add.
      */
     override fun addMediaItems(index: Int, mediaItems: MutableList<MediaItem>) {
-        internalMediaItems.addAll(index, mediaItems)
-        mediaItems.forEach { mediaItem ->
+        if (mediaItems.isEmpty()) return
+        val safeIndex = index.coerceIn(0, internalMediaItems.size)
+        val wasNonEmpty = internalMediaItems.isNotEmpty()
+        internalMediaItems.addAll(safeIndex, mediaItems)
+        if (wasNonEmpty && safeIndex <= currentMediaItemIndex) {
+            currentMediaItemIndex += mediaItems.size
+        }
+        mediaItems.forEachIndexed { offset, mediaItem ->
             mpv.command(
                 arrayOf(
                     "loadfile",
                     "${mediaItem.localConfiguration?.uri}",
                     "insert-at",
-                    index.toString(),
+                    (safeIndex + offset).toString(),
                 ),
             )
         }
@@ -1752,7 +1760,7 @@ private constructor(
                     MPVTrackType.VIDEO -> {
                         baseFormat
                             .buildUpon()
-                            .setSampleMimeType("video/${baseFormat.codecs}")
+                            .apply { baseFormat.codecs?.let { setSampleMimeType("video/$it") } }
                             .setWidth(json.optInt("demux-w", Format.NO_VALUE))
                             .setHeight(json.optInt("demux-h", Format.NO_VALUE))
                             .setFrameRate(
@@ -1764,7 +1772,7 @@ private constructor(
                     MPVTrackType.AUDIO -> {
                         baseFormat
                             .buildUpon()
-                            .setSampleMimeType("audio/${baseFormat.codecs}")
+                            .apply { baseFormat.codecs?.let { setSampleMimeType("audio/$it") } }
                             .setChannelCount(json.optInt("demux-channel-count", Format.NO_VALUE))
                             .setSampleRate(json.optInt("demux-samplerate", Format.NO_VALUE))
                             .build()
@@ -1773,7 +1781,7 @@ private constructor(
                     MPVTrackType.SUBTITLE -> {
                         baseFormat
                             .buildUpon()
-                            .setSampleMimeType("text/${baseFormat.codecs}")
+                            .apply { baseFormat.codecs?.let { setSampleMimeType("text/$it") } }
                             .build()
                     }
                 }

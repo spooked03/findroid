@@ -271,7 +271,10 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                 }
         val subtitleStreams =
             mediaSource.mediaStreams
-                .filter { it.type == MediaStreamType.SUBTITLE }
+                .filter {
+                    it.type == MediaStreamType.SUBTITLE &&
+                        (!it.isExternal || !it.path.isNullOrBlank())
+                }
                 .map { mediaStream ->
                     PlayerStream(
                         index = mediaStream.index,
@@ -302,7 +305,16 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                 }
                 else -> null
             }
-        val videoStream = mediaSource.mediaStreams.firstOrNull { it.type == MediaStreamType.VIDEO }
+        val videoStream =
+            mediaSource.mediaStreams.firstOrNull { it.type == MediaStreamType.VIDEO }
+                ?: mediaSources
+                    .firstOrNull { it.type == FindroidSourceType.REMOTE && it.id == mediaSource.id }
+                    ?.mediaStreams
+                    ?.firstOrNull { it.type == MediaStreamType.VIDEO }
+                ?: mediaSources
+                    .firstOrNull { it.type == FindroidSourceType.REMOTE }
+                    ?.mediaStreams
+                    ?.firstOrNull { it.type == MediaStreamType.VIDEO }
         val isHdr =
             (videoStream?.videoRangeType != null &&
                 videoStream.videoRangeType != VideoRangeType.UNKNOWN &&

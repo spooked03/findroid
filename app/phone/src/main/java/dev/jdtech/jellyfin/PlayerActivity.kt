@@ -143,7 +143,9 @@ class PlayerActivity : BasePlayerActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
                     viewModel.playerFlow.collect { player ->
-                        binding.playerView.player = player
+                        if (binding.playerView.player !== player) {
+                            binding.playerView.player = player
+                        }
                         updateMediaSession(player)
                         if (player != null) {
                             playerGestureHelper?.let { it.updateZoomMode(it.isZoomEnabled) }
@@ -334,12 +336,41 @@ class PlayerActivity : BasePlayerActivity() {
             timeBar.addListener(previewScrubListener!!)
         }
 
+        bindPlayerCallbacks()
+
         viewModel.initializePlayer(
             itemId = itemId,
             itemKind = itemKind ?: "",
             startFromBeginning = startFromBeginning,
         )
         hideSystemUI()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        bindPlayerCallbacks()
+    }
+
+    override fun onStop() {
+        viewModel.onBeforePlayerRelease = null
+        viewModel.onPlayerCreated = null
+        super.onStop()
+    }
+
+    private fun bindPlayerCallbacks() {
+        viewModel.onBeforePlayerRelease = { releasingPlayer ->
+            if (binding.playerView.player === releasingPlayer) {
+                binding.playerView.player = null
+            }
+            updateMediaSession(null)
+        }
+        viewModel.onPlayerCreated = { createdPlayer ->
+            if (binding.playerView.player !== createdPlayer) {
+                binding.playerView.player = createdPlayer
+            }
+            updateMediaSession(createdPlayer)
+            playerGestureHelper?.let { it.updateZoomMode(it.isZoomEnabled) }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -384,15 +415,23 @@ class PlayerActivity : BasePlayerActivity() {
     private fun pipParams(
         enableAutoEnter: Boolean = viewModel.player?.isPlaying == true,
     ): PictureInPictureParams {
-        val displayAspectRatio = Rational(binding.playerView.width, binding.playerView.height)
+        val displayAspectRatio =
+            if (binding.playerView.width > 0 && binding.playerView.height > 0) {
+                Rational(binding.playerView.width, binding.playerView.height)
+            } else {
+                Rational(16, 9)
+            }
 
         val aspectRatio =
-            binding.playerView.player?.videoSize?.let {
-                Rational(
-                    it.width.coerceAtMost((it.height * 2.39f).toInt()),
-                    it.height.coerceAtMost((it.width * 2.39f).toInt()),
-                )
-            } ?: displayAspectRatio
+            binding.playerView.player
+                ?.videoSize
+                ?.takeIf { it.width > 0 && it.height > 0 }
+                ?.let {
+                    Rational(
+                        it.width.coerceAtMost((it.height * 2.39f).toInt().coerceAtLeast(1)),
+                        it.height.coerceAtMost((it.width * 2.39f).toInt().coerceAtLeast(1)),
+                    )
+                } ?: displayAspectRatio
 
         val sourceRectHint =
             if (displayAspectRatio < aspectRatio) {
