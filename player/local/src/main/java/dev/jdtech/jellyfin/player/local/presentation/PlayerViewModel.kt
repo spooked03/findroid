@@ -73,6 +73,7 @@ constructor(
 
     private val configuredBackend: String = appPreferences.getValue(appPreferences.playerBackend)
     private var activeBackend: String? = null
+    private var activeMpvSoftwareFallback: Boolean = false
     private val audioAttributes: AudioAttributes
 
     private val _uiState =
@@ -191,7 +192,10 @@ constructor(
             .build()
     }
 
-    private fun buildPlayer(backend: String): Player {
+    private fun buildPlayer(
+        backend: String,
+        useMpvSoftwareFallback: Boolean = false,
+    ): Player {
         return when (backend) {
             PlayerBackendSelector.BACKEND_EXOPLAYER -> {
                 val renderersFactory =
@@ -212,6 +216,25 @@ constructor(
                     .build()
             }
             PlayerBackendSelector.BACKEND_MPV -> {
+                val hwDec =
+                    if (useMpvSoftwareFallback) {
+                        MPV_HWDEC_SOFTWARE
+                    } else {
+                        appPreferences.getValue(appPreferences.playerMpvHwdec)
+                    }
+                val toneMapping =
+                    if (useMpvSoftwareFallback) {
+                        MPV_SOFTWARE_FALLBACK_TONE_MAPPING
+                    } else {
+                        null
+                    }
+                if (useMpvSoftwareFallback) {
+                    Timber.i(
+                        "Creating MPVPlayer in software fallback mode (hwdec=%s, tone-mapping=%s)",
+                        hwDec,
+                        toneMapping,
+                    )
+                }
                 MPVPlayer.Builder(application)
                     .setAudioAttributes(audioAttributes, true)
                     .setTrackSelectionParameters(buildBaseTrackSelectionParameters())
@@ -224,7 +247,8 @@ constructor(
                     .setPauseAtEndOfMediaItems(true)
                     .setVideoOutput(appPreferences.getValue(appPreferences.playerMpvVo))
                     .setAudioOutput(appPreferences.getValue(appPreferences.playerMpvAo))
-                    .setHwDec(appPreferences.getValue(appPreferences.playerMpvHwdec))
+                    .setHwDec(hwDec)
+                    .setToneMapping(toneMapping)
                     .build()
             }
             else -> throw RuntimeException("$backend is not a valid player backend")
@@ -232,20 +256,31 @@ constructor(
     }
 
     private fun ensurePlayerForItem(item: PlayerItem): Player {
-        val targetBackend = PlayerBackendSelector.selectBackend(configuredBackend, item)
+        val selection = PlayerBackendSelector.selectBackend(configuredBackend, item)
         val existingPlayer = _player.value
-        if (activeBackend == targetBackend && existingPlayer != null) {
+        if (
+            activeBackend == selection.backend &&
+                activeMpvSoftwareFallback == selection.useMpvSoftwareFallback &&
+                existingPlayer != null
+        ) {
             return existingPlayer
         }
 
-        Timber.d(
-            "Switching player backend from %s to %s for %s (%sx%s, hdr=%s)",
+        Timber.i(
+            "Switching player backend from %s (swFallback=%s) to %s (swFallback=%s) for %s " +
+                "(codec=%s, %sx%s@%sfps, hdr=%s, transcoding=%s): %s",
             activeBackend,
-            targetBackend,
+            activeMpvSoftwareFallback,
+            selection.backend,
+            selection.useMpvSoftwareFallback,
             item.name,
+            item.videoCodec,
             item.videoWidth,
             item.videoHeight,
+            item.videoFrameRate,
             item.isHdr,
+            item.isTranscoding,
+            selection.reason,
         )
 
         existingPlayer?.removeListener(this)
@@ -258,12 +293,13 @@ constructor(
         subtitleDeferFallbackJob = null
         trackResolutionState = null
 
-        val newPlayer = buildPlayer(targetBackend)
+        val newPlayer = buildPlayer(selection.backend, selection.useMpvSoftwareFallback)
         newPlayer.addListener(this)
         if (playbackSpeed != 1f) {
             newPlayer.setPlaybackSpeed(playbackSpeed)
         }
-        activeBackend = targetBackend
+        activeBackend = selection.backend
+        activeMpvSoftwareFallback = selection.useMpvSoftwareFallback
         _player.value = newPlayer
         onPlayerCreated?.invoke(newPlayer)
         return newPlayer
@@ -391,6 +427,7 @@ constructor(
         trackResolutionState = null
         _player.value = null
         activeBackend = null
+        activeMpvSoftwareFallback = false
     }
 
     fun updatePlaybackProgress() {
@@ -471,14 +508,17 @@ constructor(
         val transitionedItem =
             mediaItem?.mediaId?.let { id -> items.firstOrNull { it.itemId.toString() == id } }
         if (transitionedItem != null) {
-            val targetBackend =
-                PlayerBackendSelector.selectBackend(configuredBackend, transitionedItem)
+            val selection = PlayerBackendSelector.selectBackend(configuredBackend, transitionedItem)
             val existingState = trackResolutionState
             val isNewItem =
                 existingState == null ||
                     existingState.player !== currentPlayer ||
                     existingState.itemId != transitionedItem.itemId
-            if (targetBackend == activeBackend && isNewItem) {
+            if (
+                selection.backend == activeBackend &&
+                    selection.useMpvSoftwareFallback == activeMpvSoftwareFallback &&
+                    isNewItem
+            ) {
                 trackResolutionState =
                     TrackResolutionState(player = currentPlayer, itemId = transitionedItem.itemId)
                 clearTrackSelectionOverrides(currentPlayer)
@@ -495,8 +535,11 @@ constructor(
                         it.itemId.toString() == activePlayer.currentMediaItem?.mediaId
                     } ?: return@launch
 
-                val targetBackend = PlayerBackendSelector.selectBackend(configuredBackend, item)
-                if (targetBackend != activeBackend) {
+                val selection = PlayerBackendSelector.selectBackend(configuredBackend, item)
+                if (
+                    selection.backend != activeBackend ||
+                        selection.useMpvSoftwareFallback != activeMpvSoftwareFallback
+                ) {
                     val newPlayer = ensurePlayerForItem(item)
                     playlistManager.resetLoadedItems(item)
                     items = mutableListOf(item)
@@ -1121,6 +1164,8 @@ constructor(
 
     companion object {
         private const val EXTERNAL_SUBTITLE_DEFER_TIMEOUT_MS = 2_500L
+        private const val MPV_HWDEC_SOFTWARE = "no"
+        private const val MPV_SOFTWARE_FALLBACK_TONE_MAPPING = "bt.2390"
     }
 }
 

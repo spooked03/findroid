@@ -59,6 +59,7 @@ private constructor(
     private val videoOutput: String,
     audioOutput: String,
     hwDec: String,
+    toneMapping: String?,
 ) : BasePlayer(), MPVLib.EventObserver, AudioManager.OnAudioFocusChangeListener {
     private val mpvLib: MPVLib
 
@@ -126,6 +127,7 @@ private constructor(
         videoOutput = builder.videoOutput,
         audioOutput = builder.audioOutput,
         hwDec = builder.hwDec,
+        toneMapping = builder.toneMapping,
     )
 
     class Builder(val context: Context) {
@@ -154,6 +156,9 @@ private constructor(
             private set
 
         var hwDec: String = "mediacodec"
+            private set
+
+        var toneMapping: String? = null
             private set
 
         /**
@@ -190,6 +195,8 @@ private constructor(
         fun setAudioOutput(audioOutput: String) = apply { this.audioOutput = audioOutput }
 
         fun setHwDec(hwDec: String) = apply { this.hwDec = hwDec }
+
+        fun setToneMapping(toneMapping: String?) = apply { this.toneMapping = toneMapping }
 
         fun setApplyDeviceWorkarounds(applyDeviceWorkarounds: Boolean) = apply {
             this.applyDeviceWorkarounds = applyDeviceWorkarounds
@@ -238,6 +245,17 @@ private constructor(
         // Hardware video decoding
         mpvLib.setOptionString("hwdec", hwDec)
         mpvLib.setOptionString("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
+        if (!toneMapping.isNullOrBlank()) {
+            mpvLib.setOptionString("tone-mapping", toneMapping)
+        }
+        Timber.tag("MPVPlayer")
+            .i(
+                "Initializing mpv: vo=%s ao=%s hwdec=%s tone-mapping=%s",
+                videoOutput,
+                audioOutput,
+                hwDec,
+                toneMapping ?: "default",
+            )
 
         // TLS
         mpvLib.setOptionString("tls-verify", "no")
