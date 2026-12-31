@@ -22,6 +22,11 @@ import dev.jdtech.jellyfin.work.scheduleUserDataSync
 class MainActivity : AppCompatActivity() {
     private val viewModel: MainViewModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.retryOnlineIfCooldownElapsed()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 

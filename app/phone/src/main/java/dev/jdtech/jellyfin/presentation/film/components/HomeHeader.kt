@@ -26,6 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -123,6 +124,29 @@ fun HomeHeader(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = isOfflineMode && !isLoading && !isError,
+                enter = fadeIn(),
+                exit = fadeOut(),
+            ) {
+                Surface(
+                    onClick = onRetryClick,
+                    modifier = Modifier.fillMaxHeight().aspectRatio(1f),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Box {
+                        Icon(
+                            painter = painterResource(CoreR.drawable.ic_server_off),
+                            contentDescription =
+                                stringResource(CoreR.string.offline_mode_go_online),
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
                     }
                 }
             }

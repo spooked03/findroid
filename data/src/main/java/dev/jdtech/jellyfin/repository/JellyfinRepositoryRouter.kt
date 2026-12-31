@@ -1,8 +1,11 @@
 package dev.jdtech.jellyfin.repository
 
+import androidx.paging.Pager
+import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import dev.jdtech.jellyfin.connectivity.ConnectivityMonitor
 import dev.jdtech.jellyfin.connectivity.ConnectivityState
+import dev.jdtech.jellyfin.connectivity.isNetworkUnreachable
 import dev.jdtech.jellyfin.models.FindroidCollection
 import dev.jdtech.jellyfin.models.FindroidEpisode
 import dev.jdtech.jellyfin.models.FindroidItem
@@ -15,6 +18,7 @@ import dev.jdtech.jellyfin.models.FindroidSource
 import dev.jdtech.jellyfin.models.SortBy
 import dev.jdtech.jellyfin.models.SortOrder
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import org.jellyfin.sdk.model.api.BaseItemDto
 import org.jellyfin.sdk.model.api.BaseItemKind
@@ -35,20 +39,60 @@ class JellyfinRepositoryRouter(
             onlineRepository
         }
 
+    private suspend inline fun <T> withOfflineFallback(
+        acceptFallback: (T) -> Boolean = { true },
+        crossinline call: suspend JellyfinRepository.() -> T,
+    ): T {
+        val repo = repository()
+        if (repo === offlineRepository) {
+            return offlineRepository.call()
+        }
+        return try {
+            onlineRepository.call()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!e.isNetworkUnreachable()) throw e
+            val fallback =
+                try {
+                    offlineRepository.call()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    throw e
+                }
+            if (acceptFallback(fallback)) fallback else throw e
+        }
+    }
+
     override suspend fun getPublicSystemInfo(): PublicSystemInfo =
         repository().getPublicSystemInfo()
 
-    override suspend fun getUserViews(): List<BaseItemDto> = repository().getUserViews()
+    override suspend fun getUserViews(): List<BaseItemDto> =
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getUserViews()
+        }
 
-    override suspend fun getEpisode(itemId: UUID): FindroidEpisode = repository().getEpisode(itemId)
+    override suspend fun getEpisode(itemId: UUID): FindroidEpisode = withOfflineFallback {
+        getEpisode(itemId)
+    }
 
-    override suspend fun getMovie(itemId: UUID): FindroidMovie = repository().getMovie(itemId)
+    override suspend fun getMovie(itemId: UUID): FindroidMovie = withOfflineFallback {
+        getMovie(itemId)
+    }
 
-    override suspend fun getShow(itemId: UUID): FindroidShow = repository().getShow(itemId)
+    override suspend fun getShow(itemId: UUID): FindroidShow = withOfflineFallback {
+        getShow(itemId)
+    }
 
-    override suspend fun getSeason(itemId: UUID): FindroidSeason = repository().getSeason(itemId)
+    override suspend fun getSeason(itemId: UUID): FindroidSeason = withOfflineFallback {
+        getSeason(itemId)
+    }
 
-    override suspend fun getLibraries(): List<FindroidCollection> = repository().getLibraries()
+    override suspend fun getLibraries(): List<FindroidCollection> =
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getLibraries()
+        }
 
     override suspend fun getItem(itemId: UUID): FindroidItem? = repository().getItem(itemId)
 
@@ -70,8 +114,24 @@ class JellyfinRepositoryRouter(
         recursive: Boolean,
         sortBy: SortBy,
         sortOrder: SortOrder,
-    ): Flow<PagingData<FindroidItem>> =
-        repository().getItemsPaging(parentId, includeTypes, recursive, sortBy, sortOrder)
+    ): Flow<PagingData<FindroidItem>> {
+        if (repository() === offlineRepository) {
+            return offlineRepository.getItemsPaging(
+                parentId,
+                includeTypes,
+                recursive,
+                sortBy,
+                sortOrder,
+            )
+        }
+        return Pager(
+                config = PagingConfig(pageSize = 10, enablePlaceholders = false),
+                pagingSourceFactory = {
+                    ItemsPagingSource(this, parentId, includeTypes, recursive, sortBy, sortOrder)
+                },
+            )
+            .flow
+    }
 
     override suspend fun getPerson(personId: UUID): FindroidPerson =
         repository().getPerson(personId)
@@ -82,23 +142,44 @@ class JellyfinRepositoryRouter(
         recursive: Boolean,
     ): List<FindroidItem> = repository().getPersonItems(personIds, includeTypes, recursive)
 
-    override suspend fun getFavoriteItems(): List<FindroidItem> = repository().getFavoriteItems()
+    override suspend fun getFavoriteItems(): List<FindroidItem> =
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getFavoriteItems()
+        }
 
     override suspend fun getSearchItems(query: String): List<FindroidItem> =
-        repository().getSearchItems(query)
+        withOfflineFallback(
+            acceptFallback = { repository() === offlineRepository || it.isNotEmpty() },
+        ) {
+            getSearchItems(query)
+        }
 
-    override suspend fun getSuggestions(): List<FindroidItem> = repository().getSuggestions()
+    override suspend fun getSuggestions(): List<FindroidItem> =
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getSuggestions()
+        }
 
-    override suspend fun getResumeItems(): List<FindroidItem> = repository().getResumeItems()
+    override suspend fun getResumeItems(): List<FindroidItem> =
+        withOfflineFallback(
+            acceptFallback = { repository() === offlineRepository || it.isNotEmpty() },
+        ) {
+            getResumeItems()
+        }
 
     override suspend fun getLatestMedia(parentId: UUID): List<FindroidItem> =
-        repository().getLatestMedia(parentId)
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getLatestMedia(parentId)
+        }
 
     override suspend fun getSeasons(seriesId: UUID, offline: Boolean): List<FindroidSeason> =
-        repository().getSeasons(seriesId, offline)
+        withOfflineFallback(acceptFallback = { it.isNotEmpty() }) { getSeasons(seriesId, offline) }
 
     override suspend fun getNextUp(seriesId: UUID?): List<FindroidEpisode> =
-        repository().getNextUp(seriesId)
+        withOfflineFallback(
+            acceptFallback = { repository() === offlineRepository || it.isNotEmpty() },
+        ) {
+            getNextUp(seriesId)
+        }
 
     override suspend fun getEpisodes(
         seriesId: UUID,
@@ -108,19 +189,29 @@ class JellyfinRepositoryRouter(
         limit: Int?,
         offline: Boolean,
     ): List<FindroidEpisode> =
-        repository().getEpisodes(seriesId, seasonId, fields, startItemId, limit, offline)
+        withOfflineFallback(acceptFallback = { it.isNotEmpty() }) {
+            getEpisodes(seriesId, seasonId, fields, startItemId, limit, offline)
+        }
 
     override suspend fun getMediaSources(itemId: UUID, includePath: Boolean): List<FindroidSource> =
-        repository().getMediaSources(itemId, includePath)
+        withOfflineFallback(acceptFallback = { it.isNotEmpty() }) {
+            getMediaSources(itemId, includePath)
+        }
 
     override suspend fun getStreamUrl(itemId: UUID, mediaSourceId: String): String =
         repository().getStreamUrl(itemId, mediaSourceId)
 
     override suspend fun getSegments(itemId: UUID): List<FindroidSegment> =
-        repository().getSegments(itemId)
+        withOfflineFallback(
+            acceptFallback = { repository() === offlineRepository || it.isNotEmpty() },
+        ) {
+            getSegments(itemId)
+        }
 
     override suspend fun getTrickplayData(itemId: UUID, width: Int, index: Int): ByteArray? =
-        repository().getTrickplayData(itemId, width, index)
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository || it != null }) {
+            getTrickplayData(itemId, width, index)
+        }
 
     override suspend fun postCapabilities() = repository().postCapabilities()
 

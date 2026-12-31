@@ -47,6 +47,11 @@ constructor(
         return connectivityMonitor.retryOnline()
     }
 
+    fun retryOnlineIfCooldownElapsed(): Boolean {
+        if (appPreferences.getValue(appPreferences.offlineMode)) return false
+        return connectivityMonitor.retryOnlineIfCooldownElapsed()
+    }
+
     fun loadServerAndUser() {
         viewModelScope.launch {
             val serverId = appPreferences.getValue(appPreferences.currentServer)

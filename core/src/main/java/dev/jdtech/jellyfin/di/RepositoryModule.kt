@@ -13,6 +13,7 @@ import dev.jdtech.jellyfin.repository.JellyfinRepositoryImpl
 import dev.jdtech.jellyfin.repository.JellyfinRepositoryOfflineImpl
 import dev.jdtech.jellyfin.repository.JellyfinRepositoryRouter
 import dev.jdtech.jellyfin.settings.domain.AppPreferences
+import dev.jdtech.jellyfin.work.scheduleUserDataSync
 import javax.inject.Singleton
 
 @Module
@@ -28,13 +29,13 @@ object RepositoryModule {
         appPreferences: AppPreferences,
         connectivityMonitor: ConnectivityMonitor,
     ): JellyfinRepositoryImpl {
-        println("Creating new jellyfinRepositoryImpl")
         return JellyfinRepositoryImpl(
             application,
             jellyfinApi,
             serverDatabase,
             appPreferences,
             connectivityMonitor,
+            onUserDataPendingSync = { scheduleUserDataSync(application, restart = false) },
         )
     }
 
@@ -46,12 +47,12 @@ object RepositoryModule {
         serverDatabase: ServerDatabaseDao,
         appPreferences: AppPreferences,
     ): JellyfinRepositoryOfflineImpl {
-        println("Creating new jellyfinRepositoryOfflineImpl")
         return JellyfinRepositoryOfflineImpl(
             application,
             jellyfinApi,
             serverDatabase,
             appPreferences,
+            onUserDataPendingSync = { scheduleUserDataSync(application, restart = false) },
         )
     }
 
@@ -63,7 +64,6 @@ object RepositoryModule {
         connectivityMonitor: ConnectivityMonitor,
         appPreferences: AppPreferences,
     ): JellyfinRepository {
-        println("Creating new JellyfinRepository")
         return JellyfinRepositoryRouter(
             jellyfinRepositoryImpl,
             jellyfinRepositoryOfflineImpl,

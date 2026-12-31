@@ -1,6 +1,7 @@
 package dev.jdtech.jellyfin.repository
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.paging.PagingData
 import dev.jdtech.jellyfin.api.JellyfinApi
 import dev.jdtech.jellyfin.database.ServerDatabaseDao
@@ -39,7 +40,18 @@ class JellyfinRepositoryOfflineImpl(
     private val jellyfinApi: JellyfinApi,
     private val database: ServerDatabaseDao,
     private val appPreferences: AppPreferences,
+    private val onUserDataPendingSync: () -> Unit = {},
 ) : JellyfinRepository {
+    @Volatile private var lastProgressSyncScheduleMs: Long = Long.MIN_VALUE
+
+    private fun scheduleProgressSyncThrottled() {
+        val now = SystemClock.elapsedRealtime()
+        val last = lastProgressSyncScheduleMs
+        if (last == Long.MIN_VALUE || now - last >= PROGRESS_SYNC_SCHEDULE_INTERVAL_MS) {
+            lastProgressSyncScheduleMs = now
+            onUserDataPendingSync()
+        }
+    }
 
     override suspend fun getPublicSystemInfo(): PublicSystemInfo {
         throw Exception("System info not available in offline mode")
@@ -253,6 +265,7 @@ class JellyfinRepositoryOfflineImpl(
                 }
             }
             database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
+            onUserDataPendingSync()
         }
     }
 
@@ -264,6 +277,7 @@ class JellyfinRepositoryOfflineImpl(
         withContext(Dispatchers.IO) {
             database.setPlaybackPositionTicks(itemId, jellyfinApi.userId!!, positionTicks)
             database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
+            scheduleProgressSyncThrottled()
         }
     }
 
@@ -271,6 +285,7 @@ class JellyfinRepositoryOfflineImpl(
         withContext(Dispatchers.IO) {
             database.setFavorite(jellyfinApi.userId!!, itemId, true)
             database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
+            onUserDataPendingSync()
         }
     }
 
@@ -278,6 +293,7 @@ class JellyfinRepositoryOfflineImpl(
         withContext(Dispatchers.IO) {
             database.setFavorite(jellyfinApi.userId!!, itemId, false)
             database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
+            onUserDataPendingSync()
         }
     }
 
@@ -286,6 +302,7 @@ class JellyfinRepositoryOfflineImpl(
             database.setPlayed(jellyfinApi.userId!!, itemId, true)
             database.setPlaybackPositionTicks(itemId, jellyfinApi.userId!!, 0)
             database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
+            onUserDataPendingSync()
         }
     }
 
@@ -293,6 +310,7 @@ class JellyfinRepositoryOfflineImpl(
         withContext(Dispatchers.IO) {
             database.setPlayed(jellyfinApi.userId!!, itemId, false)
             database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
+            onUserDataPendingSync()
         }
     }
 
@@ -324,5 +342,9 @@ class JellyfinRepositoryOfflineImpl(
 
     override fun getUserId(): UUID {
         return jellyfinApi.userId!!
+    }
+
+    companion object {
+        private const val PROGRESS_SYNC_SCHEDULE_INTERVAL_MS = 60_000L
     }
 }
