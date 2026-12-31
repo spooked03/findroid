@@ -64,34 +64,36 @@ class JellyfinRepositoryImpl(
     private val database: ServerDatabaseDao,
     private val appPreferences: AppPreferences,
     private val connectivityMonitor: ConnectivityMonitor,
+    private val onUserDataPendingSync: () -> Unit = {},
 ) : JellyfinRepository {
     private suspend fun <T> apiCall(block: suspend () -> T): T =
         withContext(Dispatchers.IO) {
-            val attemptEpoch = connectivityMonitor.currentEpoch()
+            val attempt = connectivityMonitor.beginAttempt()
             try {
                 val result = block()
-                connectivityMonitor.markOnline(attemptEpoch)
+                connectivityMonitor.markOnline(attempt)
                 result
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (e.isNetworkUnreachable()) {
-                    connectivityMonitor.markServerUnreachable(attemptEpoch)
+                    connectivityMonitor.markServerUnreachable(attempt)
                 }
                 throw e
             }
         }
 
     private suspend fun syncApiCall(itemId: UUID, block: suspend () -> Unit) {
-        val attemptEpoch = connectivityMonitor.currentEpoch()
+        val attempt = connectivityMonitor.beginAttempt()
         try {
             block()
-            connectivityMonitor.markOnline(attemptEpoch)
+            connectivityMonitor.markOnline(attempt)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             if (e.isNetworkUnreachable()) {
-                connectivityMonitor.markServerUnreachable(attemptEpoch)
+                connectivityMonitor.markServerUnreachable(attempt)
             }
             database.setUserDataToBeSynced(jellyfinApi.userId!!, itemId, true)
+            onUserDataPendingSync()
         }
     }
 
@@ -532,6 +534,7 @@ class JellyfinRepositoryImpl(
     override suspend fun markAsPlayed(itemId: UUID) {
         withContext(Dispatchers.IO) {
             database.setPlayed(jellyfinApi.userId!!, itemId, true)
+            database.setPlaybackPositionTicks(itemId, jellyfinApi.userId!!, 0)
             syncApiCall(itemId) { jellyfinApi.userDataApi.markPlayedItem(itemId) }
         }
     }

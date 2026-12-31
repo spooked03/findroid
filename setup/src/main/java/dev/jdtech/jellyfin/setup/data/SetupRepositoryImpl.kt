@@ -173,6 +173,7 @@ class SetupRepositoryImpl(
         jellyfinApi.apply {
             api.update(baseUrl = recommendedServerInfo.address, accessToken = null)
         }
+        connectivityMonitor.retryOnline()
 
         return server
     }
@@ -251,6 +252,7 @@ class SetupRepositoryImpl(
             api.update(accessToken = authenticationResult.accessToken)
             userId = authenticationResult.user?.id
         }
+        connectivityMonitor.retryOnline()
     }
 
     override suspend fun getUsers(serverId: String): List<User> {
@@ -289,6 +291,7 @@ class SetupRepositoryImpl(
             api.update(accessToken = user.accessToken)
             this.userId = user.id
         }
+        connectivityMonitor.retryOnline()
     }
 
     override suspend fun setCurrentAddress(addressId: UUID) {

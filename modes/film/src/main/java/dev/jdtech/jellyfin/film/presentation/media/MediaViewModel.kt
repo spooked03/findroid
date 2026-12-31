@@ -7,6 +7,8 @@ import dev.jdtech.jellyfin.repository.JellyfinRepository
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -31,6 +33,7 @@ class MediaViewModel @Inject constructor(private val repository: JellyfinReposit
             } catch (e: Exception) {
                 _state.update { it.copy(error = e) }
             }
+            currentCoroutineContext().ensureActive()
             _state.update { it.copy(isLoading = false) }
         }
     }

@@ -4,8 +4,11 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.SystemClock
 import java.io.IOException
 import java.nio.channels.UnresolvedAddressException
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,29 +18,38 @@ import org.jellyfin.sdk.api.client.exception.TimeoutException
 import timber.log.Timber
 
 fun Throwable.isNetworkUnreachable(): Boolean {
-    if (this is InvalidStatusException || this is InvalidContentException) return false
     var current: Throwable? = this
     var depth = 0
+    var sawNetworkError = false
     while (current != null && depth < 16) {
-        if (
-            current is TimeoutException ||
-                current is IOException ||
-                current is UnresolvedAddressException
-        ) {
-            return true
+        when (current) {
+            is InvalidStatusException -> {
+                return current.status in GATEWAY_UNREACHABLE_STATUS_CODES
+            }
+            is InvalidContentException -> return false
+            is SSLException -> return false
+            is TimeoutException,
+            is IOException,
+            is UnresolvedAddressException -> {
+                sawNetworkError = true
+            }
         }
         val next = current.cause
         if (next === current) break
         current = next
         depth++
     }
-    return false
+    return sawNetworkError
 }
+
+private val GATEWAY_UNREACHABLE_STATUS_CODES = setOf(502, 503, 504)
 
 enum class ConnectivityState {
     Online,
     Offline,
 }
+
+data class ConnectivityAttempt(val networkEpoch: Long, val successGeneration: Long)
 
 class ConnectivityMonitor(context: Context) {
     private val connectivityManager =
@@ -46,9 +58,11 @@ class ConnectivityMonitor(context: Context) {
     private val lock = Any()
     private var hasNetwork: Boolean = false
     private var serverUnreachable: Boolean = false
+    private var unreachableSinceElapsedMs: Long = Long.MIN_VALUE
     private var lastNetwork: Network? = null
     private var lastTransports: Int = 0
-    @Volatile private var epoch: Long = 0L
+    private var networkEpoch: Long = 0L
+    private var successGeneration: Long = 0L
 
     private val _state: MutableStateFlow<ConnectivityState>
     val state: StateFlow<ConnectivityState>
@@ -57,22 +71,18 @@ class ConnectivityMonitor(context: Context) {
         object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 synchronized(lock) {
-                    val caps = connectivityManager?.getNetworkCapabilities(network)
-                    val nowHasInternet =
-                        caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ?: true
-                    val transports = caps?.let(::transportMask) ?: lastTransports
-                    val networkChanged =
-                        network != lastNetwork || (caps != null && transports != lastTransports)
-                    val regainedInternet = !hasNetwork && nowHasInternet
+                    val networkChanged = network != lastNetwork
+                    val regainedInternet = !hasNetwork
 
-                    lastNetwork = network
-                    if (caps != null) {
-                        lastTransports = transports
+                    if (networkChanged) {
+                        lastNetwork = network
+                        lastTransports = 0
                     }
-                    hasNetwork = nowHasInternet
+                    hasNetwork = true
                     if (networkChanged || regainedInternet) {
                         serverUnreachable = false
-                        epoch++
+                        unreachableSinceElapsedMs = Long.MIN_VALUE
+                        networkEpoch++
                     }
                     emitLocked()
                 }
@@ -86,7 +96,10 @@ class ConnectivityMonitor(context: Context) {
                     val nowHasInternet =
                         capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                     val transports = transportMask(capabilities)
-                    val networkChanged = network != lastNetwork || transports != lastTransports
+                    val isInitialCapsForNetwork = network == lastNetwork && lastTransports == 0
+                    val networkChanged =
+                        network != lastNetwork ||
+                            (!isInitialCapsForNetwork && transports != lastTransports)
                     val regainedInternet = !hasNetwork && nowHasInternet
                     val lostInternet = hasNetwork && !nowHasInternet
 
@@ -95,9 +108,10 @@ class ConnectivityMonitor(context: Context) {
                     hasNetwork = nowHasInternet
                     if (networkChanged || regainedInternet) {
                         serverUnreachable = false
-                        epoch++
+                        unreachableSinceElapsedMs = Long.MIN_VALUE
+                        networkEpoch++
                     } else if (lostInternet) {
-                        epoch++
+                        networkEpoch++
                     }
                     emitLocked()
                 }
@@ -127,29 +141,34 @@ class ConnectivityMonitor(context: Context) {
         }
     }
 
-    fun currentEpoch(): Long = epoch
+    fun beginAttempt(): ConnectivityAttempt =
+        synchronized(lock) { ConnectivityAttempt(networkEpoch, successGeneration) }
 
-    fun markOnline(attemptEpoch: Long = epoch) {
-        if (_state.value == ConnectivityState.Online) return
+    fun markOnline(attempt: ConnectivityAttempt? = null) {
         synchronized(lock) {
-            if (attemptEpoch != epoch) return
+            if (attempt != null && attempt.networkEpoch != networkEpoch) return
+            successGeneration++
+            if (_state.value == ConnectivityState.Online) return
             if (!hasNetwork) {
                 refreshNetworkLocked(lostNetwork = null)
                 if (!hasNetwork) return
             }
             if (serverUnreachable) {
                 serverUnreachable = false
-                epoch++
+                unreachableSinceElapsedMs = Long.MIN_VALUE
+                emitLocked()
             }
-            emitLocked()
         }
     }
 
-    fun markServerUnreachable(attemptEpoch: Long = epoch) {
+    fun markServerUnreachable(attempt: ConnectivityAttempt) {
         if (_state.value != ConnectivityState.Online) return
         synchronized(lock) {
-            if (attemptEpoch != epoch) return
+            if (_state.value != ConnectivityState.Online) return
+            if (attempt.networkEpoch != networkEpoch) return
+            if (attempt.successGeneration != successGeneration) return
             serverUnreachable = true
+            unreachableSinceElapsedMs = SystemClock.elapsedRealtime()
             emitLocked()
         }
     }
@@ -165,11 +184,30 @@ class ConnectivityMonitor(context: Context) {
             refreshNetworkLocked(lostNetwork = null)
             if (hasNetwork && serverUnreachable) {
                 serverUnreachable = false
-                epoch++
+                unreachableSinceElapsedMs = Long.MIN_VALUE
+                networkEpoch++
             }
             val nowOnline = emitLocked() == ConnectivityState.Online
             wasOffline && nowOnline
         }
+
+    /**
+     * Retries going online when the app fell back to offline because the server was unreachable and
+     * at least [cooldownMs] has passed, so returning to the app after a server restart or enabling
+     * a split-tunnel VPN recovers automatically.
+     */
+    fun retryOnlineIfCooldownElapsed(cooldownMs: Long = AUTO_RETRY_COOLDOWN_MS): Boolean {
+        val shouldRetry =
+            synchronized(lock) {
+                if (!serverUnreachable) {
+                    false
+                } else {
+                    val since = unreachableSinceElapsedMs
+                    since == Long.MIN_VALUE || SystemClock.elapsedRealtime() - since >= cooldownMs
+                }
+            }
+        return if (shouldRetry) retryOnline() else false
+    }
 
     private fun refreshNetworkLocked(lostNetwork: Network?) {
         val manager = connectivityManager
@@ -191,9 +229,10 @@ class ConnectivityMonitor(context: Context) {
         hasNetwork = nowHasInternet
         if (nowHasInternet && (networkChanged || internetChanged)) {
             serverUnreachable = false
-            epoch++
+            unreachableSinceElapsedMs = Long.MIN_VALUE
+            networkEpoch++
         } else if (networkChanged || internetChanged) {
-            epoch++
+            networkEpoch++
         }
     }
 
@@ -217,6 +256,22 @@ class ConnectivityMonitor(context: Context) {
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) mask = mask or 4
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) mask = mask or 8
         if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH)) mask = mask or 16
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_USB)
+        ) {
+            mask = mask or 32
+        }
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM &&
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_SATELLITE)
+        ) {
+            mask = mask or 64
+        }
         return mask
+    }
+
+    companion object {
+        const val AUTO_RETRY_COOLDOWN_MS = 15_000L
     }
 }

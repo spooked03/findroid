@@ -54,6 +54,7 @@ import dev.jdtech.jellyfin.presentation.film.components.SortByDialog
 import dev.jdtech.jellyfin.presentation.theme.FindroidTheme
 import dev.jdtech.jellyfin.presentation.theme.spacings
 import dev.jdtech.jellyfin.presentation.utils.GridCellsAdaptiveWithMinColumns
+import dev.jdtech.jellyfin.presentation.utils.LocalOfflineMode
 import dev.jdtech.jellyfin.presentation.utils.plus
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
@@ -69,14 +70,15 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val isOfflineMode = LocalOfflineMode.current
 
-    var initialLoad by rememberSaveable { mutableStateOf(true) }
+    var lastLoadedOfflineMode by rememberSaveable { mutableStateOf<Boolean?>(null) }
 
-    LaunchedEffect(true) {
+    LaunchedEffect(isOfflineMode) {
         viewModel.setup(parentId = libraryId, libraryType = libraryType)
-        if (initialLoad) {
+        if (lastLoadedOfflineMode != isOfflineMode) {
             viewModel.loadItems()
-            initialLoad = false
+            lastLoadedOfflineMode = isOfflineMode
         }
     }
 
