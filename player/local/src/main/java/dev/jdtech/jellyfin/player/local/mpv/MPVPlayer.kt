@@ -774,7 +774,9 @@ private constructor(
     override fun setMediaItems(mediaItems: MutableList<MediaItem>, resetPosition: Boolean) {
         mpv.command(arrayOf("playlist-clear"))
         mpv.command(arrayOf("playlist-remove", "current"))
-        internalMediaItems = mediaItems
+        internalMediaItems = mediaItems.toMutableList()
+        currentMediaItemIndex = 0
+        oldMediaItem = null
     }
 
     /**
@@ -797,7 +799,7 @@ private constructor(
     ) {
         mpv.command(arrayOf("playlist-clear"))
         mpv.command(arrayOf("playlist-remove", "current"))
-        internalMediaItems = mediaItems
+        internalMediaItems = mediaItems.toMutableList()
         currentMediaItemIndex = 0
         oldMediaItem = null
         initialIndex = startWindowIndex

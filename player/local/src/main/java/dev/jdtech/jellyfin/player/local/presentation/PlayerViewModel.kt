@@ -114,6 +114,7 @@ constructor(
     private var trackResolutionState: TrackResolutionState? = null
     private var initJob: Job? = null
     private var transitionJob: Job? = null
+    private var endOfItemJob: Job? = null
     private var subtitleDeferFallbackJob: Job? = null
 
     var onBeforePlayerRelease: ((Player) -> Unit)? = null
@@ -250,6 +251,8 @@ constructor(
         existingPlayer?.playWhenReady = false
         existingPlayer?.let { onBeforePlayerRelease?.invoke(it) }
         existingPlayer?.release()
+        endOfItemJob?.cancel()
+        endOfItemJob = null
         subtitleDeferFallbackJob?.cancel()
         subtitleDeferFallbackJob = null
         trackResolutionState = null
@@ -268,6 +271,7 @@ constructor(
     fun initializePlayer(itemId: UUID, itemKind: String, startFromBeginning: Boolean) {
         initJob?.cancel()
         transitionJob?.cancel()
+        endOfItemJob?.cancel()
         subtitleDeferFallbackJob?.cancel()
         initJob = viewModelScope.launch {
             val startItem =
@@ -311,6 +315,7 @@ constructor(
                 } else {
                     playbackPosition
                 }
+            playbackPosition = 0L
 
             trackResolutionState = null
             clearTrackSelectionOverrides(activePlayer)
@@ -368,6 +373,7 @@ constructor(
 
         initJob?.cancel()
         transitionJob?.cancel()
+        endOfItemJob?.cancel()
         subtitleDeferFallbackJob?.cancel()
         _uiState.update { it.copy(currentTrickplay = null) }
         playWhenReady = false
@@ -475,6 +481,7 @@ constructor(
             }
         }
         transitionJob?.cancel()
+        endOfItemJob?.cancel()
         subtitleDeferFallbackJob?.cancel()
         transitionJob = viewModelScope.launch {
             try {
@@ -577,7 +584,8 @@ constructor(
                 reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM &&
                 currentPlayer.playbackState == ExoPlayer.STATE_READY
         ) {
-            viewModelScope.launch {
+            endOfItemJob?.cancel()
+            endOfItemJob = viewModelScope.launch {
                 val activePlayer = _player.value ?: return@launch
                 if (activePlayer !== currentPlayer) return@launch
                 val mediaId = activePlayer.currentMediaItem?.mediaId
@@ -591,10 +599,18 @@ constructor(
                             position.div(duration.toFloat()).times(100).toInt(),
                         )
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Timber.e(e)
                 }
-                if (activePlayer !== _player.value || isPausedInBackground) return@launch
+                if (
+                    activePlayer !== _player.value ||
+                        isPausedInBackground ||
+                        activePlayer.currentMediaItem?.mediaId != mediaId
+                ) {
+                    return@launch
+                }
                 this@PlayerViewModel.playWhenReady = true
                 activePlayer.seekToNextMediaItem()
                 if (activePlayer === _player.value && !isPausedInBackground) {
@@ -801,6 +817,8 @@ constructor(
         if (existing != null && existing.player === currentPlayer && existing.itemId == itemId) {
             return existing
         }
+        subtitleDeferFallbackJob?.cancel()
+        subtitleDeferFallbackJob = null
         return TrackResolutionState(player = currentPlayer, itemId = itemId).also {
             trackResolutionState = it
         }

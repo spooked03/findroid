@@ -695,7 +695,8 @@ object TrackSelectionResolver {
 
     private fun normalizeSingleCodec(raw: String?): String? {
         val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.substringBefore(',')
-        val value = cleaned?.takeIf { it.isNotBlank() && it != "null" } ?: return null
+        val value =
+            cleaned?.takeIf { it.isNotBlank() && it != "null" && it != "unknown" } ?: return null
 
         return when {
             value in setOf("subrip", "srt", "application/x-subrip") -> "srt"
