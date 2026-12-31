@@ -156,8 +156,8 @@ class ConnectivityMonitor(context: Context) {
             if (serverUnreachable) {
                 serverUnreachable = false
                 unreachableSinceElapsedMs = Long.MIN_VALUE
-                emitLocked()
             }
+            emitLocked()
         }
     }
 
@@ -178,35 +178,39 @@ class ConnectivityMonitor(context: Context) {
      * true if the effective state transitioned from [ConnectivityState.Offline] to
      * [ConnectivityState.Online].
      */
-    fun retryOnline(): Boolean =
-        synchronized(lock) {
-            val wasOffline = _state.value != ConnectivityState.Online
-            refreshNetworkLocked(lostNetwork = null)
-            if (hasNetwork && serverUnreachable) {
-                serverUnreachable = false
-                unreachableSinceElapsedMs = Long.MIN_VALUE
-                networkEpoch++
-            }
-            val nowOnline = emitLocked() == ConnectivityState.Online
-            wasOffline && nowOnline
-        }
+    fun retryOnline(): Boolean = synchronized(lock) { retryOnlineLocked() }
 
     /**
      * Retries going online when the app fell back to offline because the server was unreachable and
      * at least [cooldownMs] has passed, so returning to the app after a server restart or enabling
      * a split-tunnel VPN recovers automatically.
      */
-    fun retryOnlineIfCooldownElapsed(cooldownMs: Long = AUTO_RETRY_COOLDOWN_MS): Boolean {
-        val shouldRetry =
-            synchronized(lock) {
-                if (!serverUnreachable) {
-                    false
-                } else {
-                    val since = unreachableSinceElapsedMs
+    fun retryOnlineIfCooldownElapsed(cooldownMs: Long = AUTO_RETRY_COOLDOWN_MS): Boolean =
+        synchronized(lock) {
+            if (!serverUnreachable) {
+                false
+            } else {
+                val since = unreachableSinceElapsedMs
+                if (
                     since == Long.MIN_VALUE || SystemClock.elapsedRealtime() - since >= cooldownMs
+                ) {
+                    retryOnlineLocked()
+                } else {
+                    false
                 }
             }
-        return if (shouldRetry) retryOnline() else false
+        }
+
+    private fun retryOnlineLocked(): Boolean {
+        val wasOffline = _state.value != ConnectivityState.Online
+        refreshNetworkLocked(lostNetwork = null)
+        if (hasNetwork && serverUnreachable) {
+            serverUnreachable = false
+            unreachableSinceElapsedMs = Long.MIN_VALUE
+            networkEpoch++
+        }
+        val nowOnline = emitLocked() == ConnectivityState.Online
+        return wasOffline && nowOnline
     }
 
     private fun refreshNetworkLocked(lostNetwork: Network?) {

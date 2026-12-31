@@ -56,6 +56,8 @@ class JellyfinRepositoryRouter(
             val fallback =
                 try {
                     offlineRepository.call()
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (_: Exception) {
                     throw e
                 }
@@ -66,7 +68,10 @@ class JellyfinRepositoryRouter(
     override suspend fun getPublicSystemInfo(): PublicSystemInfo =
         repository().getPublicSystemInfo()
 
-    override suspend fun getUserViews(): List<BaseItemDto> = withOfflineFallback { getUserViews() }
+    override suspend fun getUserViews(): List<BaseItemDto> =
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getUserViews()
+        }
 
     override suspend fun getEpisode(itemId: UUID): FindroidEpisode = withOfflineFallback {
         getEpisode(itemId)
@@ -84,9 +89,10 @@ class JellyfinRepositoryRouter(
         getSeason(itemId)
     }
 
-    override suspend fun getLibraries(): List<FindroidCollection> = withOfflineFallback {
-        getLibraries()
-    }
+    override suspend fun getLibraries(): List<FindroidCollection> =
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getLibraries()
+        }
 
     override suspend fun getItem(itemId: UUID): FindroidItem? = repository().getItem(itemId)
 
@@ -136,32 +142,44 @@ class JellyfinRepositoryRouter(
         recursive: Boolean,
     ): List<FindroidItem> = repository().getPersonItems(personIds, includeTypes, recursive)
 
-    override suspend fun getFavoriteItems(): List<FindroidItem> = withOfflineFallback {
-        getFavoriteItems()
-    }
+    override suspend fun getFavoriteItems(): List<FindroidItem> =
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getFavoriteItems()
+        }
 
-    override suspend fun getSearchItems(query: String): List<FindroidItem> = withOfflineFallback {
-        getSearchItems(query)
-    }
+    override suspend fun getSearchItems(query: String): List<FindroidItem> =
+        withOfflineFallback(
+            acceptFallback = { repository() === offlineRepository || it.isNotEmpty() },
+        ) {
+            getSearchItems(query)
+        }
 
-    override suspend fun getSuggestions(): List<FindroidItem> = withOfflineFallback {
-        getSuggestions()
-    }
+    override suspend fun getSuggestions(): List<FindroidItem> =
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getSuggestions()
+        }
 
-    override suspend fun getResumeItems(): List<FindroidItem> = withOfflineFallback {
-        getResumeItems()
-    }
+    override suspend fun getResumeItems(): List<FindroidItem> =
+        withOfflineFallback(
+            acceptFallback = { repository() === offlineRepository || it.isNotEmpty() },
+        ) {
+            getResumeItems()
+        }
 
-    override suspend fun getLatestMedia(parentId: UUID): List<FindroidItem> = withOfflineFallback {
-        getLatestMedia(parentId)
-    }
+    override suspend fun getLatestMedia(parentId: UUID): List<FindroidItem> =
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository }) {
+            getLatestMedia(parentId)
+        }
 
     override suspend fun getSeasons(seriesId: UUID, offline: Boolean): List<FindroidSeason> =
         withOfflineFallback(acceptFallback = { it.isNotEmpty() }) { getSeasons(seriesId, offline) }
 
-    override suspend fun getNextUp(seriesId: UUID?): List<FindroidEpisode> = withOfflineFallback {
-        getNextUp(seriesId)
-    }
+    override suspend fun getNextUp(seriesId: UUID?): List<FindroidEpisode> =
+        withOfflineFallback(
+            acceptFallback = { repository() === offlineRepository || it.isNotEmpty() },
+        ) {
+            getNextUp(seriesId)
+        }
 
     override suspend fun getEpisodes(
         seriesId: UUID,
@@ -183,12 +201,15 @@ class JellyfinRepositoryRouter(
     override suspend fun getStreamUrl(itemId: UUID, mediaSourceId: String): String =
         repository().getStreamUrl(itemId, mediaSourceId)
 
-    override suspend fun getSegments(itemId: UUID): List<FindroidSegment> = withOfflineFallback {
-        getSegments(itemId)
-    }
+    override suspend fun getSegments(itemId: UUID): List<FindroidSegment> =
+        withOfflineFallback(
+            acceptFallback = { repository() === offlineRepository || it.isNotEmpty() },
+        ) {
+            getSegments(itemId)
+        }
 
     override suspend fun getTrickplayData(itemId: UUID, width: Int, index: Int): ByteArray? =
-        withOfflineFallback {
+        withOfflineFallback(acceptFallback = { repository() === offlineRepository || it != null }) {
             getTrickplayData(itemId, width, index)
         }
 

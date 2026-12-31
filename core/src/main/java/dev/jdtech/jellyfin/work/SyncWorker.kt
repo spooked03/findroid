@@ -37,6 +37,7 @@ constructor(
         }
 
         var allSynced = true
+        var lastPassAttempted = false
         for (pass in 0 until MAX_PASSES) {
             val pendingUserData = database.getAllUserDataToBeSynced()
             if (pendingUserData.isEmpty()) {
@@ -46,8 +47,9 @@ constructor(
             val pendingByUser = pendingUserData.groupBy { it.userId }
             val jellyfinApi = getOrCreateSyncApi()
             val servers = database.getServers()
+            val currentServerId = appPreferences.getValue(appPreferences.currentServer)
             allSynced = true
-            var anySynced = false
+            var anySyncedForCurrentServer = false
             var anyAttempted = false
 
             for (server in servers) {
@@ -76,8 +78,11 @@ constructor(
                     }
 
                     val result = syncUserData(jellyfinApi, user, userPending)
-                    if (result.anySynced) {
-                        anySynced = true
+                    if (
+                        result.anySynced &&
+                            (currentServerId == null || server.id == currentServerId)
+                    ) {
+                        anySyncedForCurrentServer = true
                     }
                     when (result.outcome) {
                         SyncOutcome.Success -> Unit
@@ -91,7 +96,9 @@ constructor(
                 }
             }
 
-            if (anySynced) {
+            lastPassAttempted = anyAttempted
+
+            if (anySyncedForCurrentServer) {
                 connectivityMonitor.markOnline()
             }
 
@@ -100,7 +107,7 @@ constructor(
             }
         }
 
-        if (allSynced && database.getAllUserDataToBeSynced().isEmpty()) {
+        if (allSynced && (!lastPassAttempted || database.getAllUserDataToBeSynced().isEmpty())) {
             Result.success()
         } else if (runAttemptCount < MAX_RETRIES) {
             Result.retry()
