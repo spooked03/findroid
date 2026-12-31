@@ -65,15 +65,30 @@ constructor(
         loadTrigger.trySend(Unit)
     }
 
+    private class SectionResult<T>(val value: T)
+
     private suspend fun performLoadData() {
         _state.update { it.copy(isLoading = true, error = null) }
         try {
             coroutineScope {
                 launch { loadSection { loadServerName() } }
-                launch { loadSection { loadSuggestions() } }
-                launch { loadSection { loadResumeItems() } }
-                launch { loadSection { loadNextUpItems() } }
-                launch { loadSection { loadViews() } }
+                val suggestionsDeferred = async {
+                    loadSection { SectionResult(fetchSuggestions()) }
+                }
+                val resumeDeferred = async { loadSection { SectionResult(fetchResumeItems()) } }
+                val nextUpDeferred = async { loadSection { SectionResult(fetchNextUpItems()) } }
+                val viewsDeferred = async { loadSection { fetchViews() } }
+
+                suggestionsDeferred.await()?.let { result ->
+                    _state.update { it.copy(suggestionsSection = result.value) }
+                }
+                resumeDeferred.await()?.let { result ->
+                    _state.update { it.copy(resumeSection = result.value) }
+                }
+                nextUpDeferred.await()?.let { result ->
+                    _state.update { it.copy(nextUpSection = result.value) }
+                }
+                viewsDeferred.await()?.let { views -> _state.update { it.copy(views = views) } }
             }
         } catch (e: CancellationException) {
             throw e
@@ -104,70 +119,55 @@ constructor(
         }
     }
 
-    private suspend fun loadSuggestions() {
+    private suspend fun fetchSuggestions(): HomeItem.Suggestions? {
         Timber.i("Loading suggestions")
         if (!appPreferences.getValue(appPreferences.homeSuggestions)) {
-            _state.update { it.copy(suggestionsSection = null) }
-            return
+            return null
         }
 
         val items = repository.getSuggestions()
 
-        val section =
-            if (items.isEmpty()) {
-                null
-            } else {
-                HomeItem.Suggestions(id = uuidSuggestions, items = items)
-            }
-
-        _state.update { it.copy(suggestionsSection = section) }
+        return if (items.isEmpty()) {
+            null
+        } else {
+            HomeItem.Suggestions(id = uuidSuggestions, items = items)
+        }
     }
 
-    private suspend fun loadResumeItems() {
+    private suspend fun fetchResumeItems(): HomeItem.Section? {
         Timber.i("Loading resume items")
         if (!appPreferences.getValue(appPreferences.homeContinueWatching)) {
-            _state.update { it.copy(resumeSection = null) }
-            return
+            return null
         }
 
         val resumeItems = repository.getResumeItems()
 
-        val section =
-            if (resumeItems.isEmpty()) {
-                null
-            } else {
-                HomeItem.Section(
-                    HomeSection(uuidContinueWatching, uiTextContinueWatching, resumeItems),
-                )
-            }
-
-        _state.update { it.copy(resumeSection = section) }
+        return if (resumeItems.isEmpty()) {
+            null
+        } else {
+            HomeItem.Section(HomeSection(uuidContinueWatching, uiTextContinueWatching, resumeItems))
+        }
     }
 
-    private suspend fun loadNextUpItems() {
+    private suspend fun fetchNextUpItems(): HomeItem.Section? {
         Timber.i("Loading next up items")
         if (!appPreferences.getValue(appPreferences.homeNextUp)) {
-            _state.update { it.copy(nextUpSection = null) }
-            return
+            return null
         }
 
         val nextUpItems = repository.getNextUp()
 
-        val section =
-            if (nextUpItems.isEmpty()) {
-                null
-            } else {
-                HomeItem.Section(HomeSection(uuidNextUp, uiTextNextUp, nextUpItems))
-            }
-
-        _state.update { it.copy(nextUpSection = section) }
+        return if (nextUpItems.isEmpty()) {
+            null
+        } else {
+            HomeItem.Section(HomeSection(uuidNextUp, uiTextNextUp, nextUpItems))
+        }
     }
 
-    private suspend fun loadViews() {
+    private suspend fun fetchViews(): List<HomeItem.ViewItem>? {
         Timber.i("Loading views")
         if (!appPreferences.getValue(appPreferences.homeLatest)) {
-            _state.update { it.copy(views = emptyList()) }
-            return
+            return emptyList()
         }
 
         val views =
@@ -176,8 +176,7 @@ constructor(
                     CollectionType.supported
             }
         if (views.isEmpty()) {
-            _state.update { it.copy(views = emptyList()) }
-            return
+            return emptyList()
         }
 
         val semaphore = Semaphore(MAX_CONCURRENT_VIEW_REQUESTS)
@@ -193,15 +192,13 @@ constructor(
                 .awaitAll()
         }
 
-        if (results.all { it == null }) return
+        if (results.all { it == null }) return null
 
-        val items = results.mapNotNull { result ->
+        return results.mapNotNull { result ->
             val (view, latest) = result ?: return@mapNotNull null
             if (latest.isEmpty()) return@mapNotNull null
             HomeItem.ViewItem(view.toView(latest))
         }
-
-        _state.update { it.copy(views = items) }
     }
 
     fun onAction(action: HomeAction) {
