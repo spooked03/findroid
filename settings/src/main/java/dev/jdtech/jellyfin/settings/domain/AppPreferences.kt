@@ -28,6 +28,9 @@ class AppPreferences @Inject constructor(val sharedPreferences: SharedPreference
     // Player
     val playerBackend = Preference("pref_player_backend", "exoplayer")
     val playerDynamicDeviceProfile = Preference("pref_player_dynamic_device_profile", true)
+    val playerTranscodeCodec = Preference("pref_player_transcode_codec", "auto")
+    val playerMaxBitrate = Preference("pref_player_max_bitrate", "0")
+    val playerMaxResolution = Preference("pref_player_max_resolution", "auto")
     val playerBrightness = Preference("pref_player_brightness", -1.0f)
 
     // Player - mpv

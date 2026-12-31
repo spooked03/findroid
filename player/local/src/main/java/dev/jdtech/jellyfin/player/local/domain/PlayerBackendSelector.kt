@@ -13,6 +13,9 @@ object PlayerBackendSelector {
     fun selectBackend(configuredBackend: String, item: PlayerItem): String {
         return when (configuredBackend) {
             BACKEND_AUTO -> {
+                if (item.isTranscoding) {
+                    return BACKEND_EXOPLAYER
+                }
                 val isHighRes =
                     (item.videoWidth ?: 0) > MAX_MPV_WIDTH ||
                         (item.videoHeight ?: 0) > MAX_MPV_HEIGHT

@@ -333,17 +333,36 @@ class JellyfinRepositoryImpl(
     ): List<FindroidSource> = apiCall {
         val dynamicProfilePref = appPreferences.getValue(appPreferences.playerDynamicDeviceProfile)
         val useDynamicProfile = allowTranscoding && dynamicProfilePref
+        val maxBitrate =
+            if (useDynamicProfile) {
+                appPreferences.getValue(appPreferences.playerMaxBitrate).toIntOrNull()?.takeIf {
+                    it > 0
+                } ?: DeviceProfileBuilder.DEFAULT_MAX_BITRATE
+            } else {
+                DeviceProfileBuilder.DEFAULT_MAX_BITRATE
+            }
+        val transcodeCodec = appPreferences.getValue(appPreferences.playerTranscodeCodec)
+        val maxResolution = appPreferences.getValue(appPreferences.playerMaxResolution)
         Timber.tag("DeviceProfile")
             .i(
-                "Requesting PlaybackInfo for item=%s (allowTranscoding=%s, dynamicProfilePref=%s -> mode=%s)",
+                "Requesting PlaybackInfo for item=%s (allowTranscoding=%s, dynamicProfilePref=%s -> mode=%s, codec=%s, maxBitrate=%d, maxRes=%s)",
                 itemId,
                 allowTranscoding,
                 dynamicProfilePref,
                 if (useDynamicProfile) "DYNAMIC" else "DIRECT_PLAY_ALL",
+                transcodeCodec,
+                maxBitrate,
+                maxResolution,
             )
         val deviceProfile =
             if (useDynamicProfile) {
-                DeviceProfileBuilder.buildDynamicProfile()
+                DeviceProfileBuilder.buildDynamicProfile(
+                    DeviceProfileBuilder.TranscodingConfig(
+                        transcodeCodec = transcodeCodec,
+                        maxBitrate = maxBitrate,
+                        maxResolution = maxResolution,
+                    ),
+                )
             } else {
                 DeviceProfileBuilder.buildDirectPlayAllProfile()
             }
@@ -355,7 +374,7 @@ class JellyfinRepositoryImpl(
                     PlaybackInfoDto(
                         userId = jellyfinApi.userId!!,
                         deviceProfile = deviceProfile,
-                        maxStreamingBitrate = 1_000_000_000,
+                        maxStreamingBitrate = maxBitrate,
                     ),
                 )
                 .content

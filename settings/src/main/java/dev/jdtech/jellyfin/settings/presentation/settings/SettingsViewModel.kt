@@ -276,15 +276,6 @@ class SettingsViewModel @Inject constructor(private val appPreferences: AppPrefe
                                                     options = R.array.player_backends,
                                                     optionValues = R.array.player_backends,
                                                 ),
-                                                PreferenceSwitch(
-                                                    nameStringResource =
-                                                        R.string.pref_player_dynamic_device_profile,
-                                                    descriptionStringRes =
-                                                        R.string
-                                                            .pref_player_dynamic_device_profile_summary,
-                                                    backendPreference =
-                                                        appPreferences.playerDynamicDeviceProfile,
-                                                ),
                                                 PreferenceCategory(
                                                     nameStringResource = R.string.mpv_options,
                                                     onClick = {
@@ -391,6 +382,60 @@ class SettingsViewModel @Inject constructor(private val appPreferences: AppPrefe
                                                                     ),
                                                             ),
                                                         ),
+                                                ),
+                                            ),
+                                    ),
+                                    PreferenceGroup(
+                                        nameStringResource = R.string.transcoding,
+                                        preferences =
+                                            listOf(
+                                                PreferenceSwitch(
+                                                    nameStringResource =
+                                                        R.string.pref_player_dynamic_device_profile,
+                                                    descriptionStringRes =
+                                                        R.string
+                                                            .pref_player_dynamic_device_profile_summary,
+                                                    backendPreference =
+                                                        appPreferences.playerDynamicDeviceProfile,
+                                                ),
+                                                PreferenceSelect(
+                                                    nameStringResource =
+                                                        R.string.pref_player_transcode_codec,
+                                                    dependencies =
+                                                        listOf(
+                                                            appPreferences
+                                                                .playerDynamicDeviceProfile,
+                                                        ),
+                                                    backendPreference =
+                                                        appPreferences.playerTranscodeCodec,
+                                                    options = R.array.transcode_codecs,
+                                                    optionValues = R.array.transcode_codecs_values,
+                                                ),
+                                                PreferenceSelect(
+                                                    nameStringResource =
+                                                        R.string.pref_player_max_bitrate,
+                                                    dependencies =
+                                                        listOf(
+                                                            appPreferences
+                                                                .playerDynamicDeviceProfile,
+                                                        ),
+                                                    backendPreference =
+                                                        appPreferences.playerMaxBitrate,
+                                                    options = R.array.max_bitrates,
+                                                    optionValues = R.array.max_bitrates_values,
+                                                ),
+                                                PreferenceSelect(
+                                                    nameStringResource =
+                                                        R.string.pref_player_max_resolution,
+                                                    dependencies =
+                                                        listOf(
+                                                            appPreferences
+                                                                .playerDynamicDeviceProfile,
+                                                        ),
+                                                    backendPreference =
+                                                        appPreferences.playerMaxResolution,
+                                                    options = R.array.max_resolutions,
+                                                    optionValues = R.array.max_resolutions_values,
                                                 ),
                                             ),
                                     ),
