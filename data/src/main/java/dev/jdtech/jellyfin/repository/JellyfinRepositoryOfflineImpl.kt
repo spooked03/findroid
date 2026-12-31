@@ -222,10 +222,12 @@ class JellyfinRepositoryOfflineImpl(
         includePath: Boolean,
         allowTranscoding: Boolean,
         forceTranscoding: Boolean,
-    ): List<FindroidSource> =
-        withContext(Dispatchers.IO) {
+    ): List<FindroidSource> {
+        if (forceTranscoding) return emptyList()
+        return withContext(Dispatchers.IO) {
             database.getSources(itemId).map { it.toFindroidSource(database) }
         }
+    }
 
     override suspend fun getStreamUrl(itemId: UUID, mediaSourceId: String): String {
         return ""

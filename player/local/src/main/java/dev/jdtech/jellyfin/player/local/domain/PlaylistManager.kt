@@ -18,6 +18,7 @@ import dev.jdtech.jellyfin.repository.JellyfinRepository
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import org.jellyfin.sdk.model.api.BaseItemKind
 import org.jellyfin.sdk.model.api.ItemFields
 import org.jellyfin.sdk.model.api.MediaStreamType
@@ -30,6 +31,7 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
     private var items: List<FindroidItem> = emptyList()
     private val cachedPlayerItems: MutableMap<UUID, PlayerItem> = mutableMapOf()
     private val loadedItemIds: MutableSet<UUID> = mutableSetOf()
+    private val forcedTranscodeItemIds: MutableSet<UUID> = mutableSetOf()
     var currentItemIndex: Int = 0
 
     suspend fun getInitialItem(
@@ -131,16 +133,20 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
         val playerItem = initialItem.toPlayerItem(mediaSourceIndex, playbackPosition)
         cachedPlayerItems.clear()
         loadedItemIds.clear()
+        forcedTranscodeItemIds.clear()
         cachedPlayerItems[playerItem.itemId] = playerItem
         loadedItemIds.add(playerItem.itemId)
 
         return playerItem
     }
 
-    fun resetLoadedItems(currentItem: PlayerItem) {
+    fun resetLoadedItems(currentItem: PlayerItem, isForcedTranscode: Boolean = false) {
         loadedItemIds.clear()
         loadedItemIds.add(currentItem.itemId)
         cachedPlayerItems[currentItem.itemId] = currentItem
+        if (isForcedTranscode) {
+            forcedTranscodeItemIds.add(currentItem.itemId)
+        }
     }
 
     suspend fun getPreviousPlayerItem(): PlayerItem? {
@@ -156,13 +162,20 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                     } else {
                         val item = items[itemIndex]
                         if (item.id !in loadedItemIds) {
+                            val forceTranscoding = item.id in forcedTranscodeItemIds
                             cachedPlayerItems[item.id]
-                                ?.takeUnless { it.isTranscoding }
+                                ?.takeUnless { it.isTranscoding || forceTranscoding }
                                 ?.copy(playbackPosition = 0L)
                                 ?: try {
-                                    item.toPlayerItem(null, 0L)
+                                    item.toPlayerItem(
+                                        mediaSourceIndex = null,
+                                        playbackPosition = 0L,
+                                        forceTranscoding = forceTranscoding,
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
-                                    Timber.e("Failed to retrieve previous player item: $e")
+                                    Timber.e(e, "Failed to retrieve previous player item")
                                     null
                                 }
                         } else {
@@ -194,13 +207,20 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                     } else {
                         val item = items[itemIndex]
                         if (item.id !in loadedItemIds) {
+                            val forceTranscoding = item.id in forcedTranscodeItemIds
                             cachedPlayerItems[item.id]
-                                ?.takeUnless { it.isTranscoding }
+                                ?.takeUnless { it.isTranscoding || forceTranscoding }
                                 ?.copy(playbackPosition = 0L)
                                 ?: try {
-                                    item.toPlayerItem(null, 0L)
+                                    item.toPlayerItem(
+                                        mediaSourceIndex = null,
+                                        playbackPosition = 0L,
+                                        forceTranscoding = forceTranscoding,
+                                    )
+                                } catch (e: CancellationException) {
+                                    throw e
                                 } catch (e: Exception) {
-                                    Timber.e("Failed to retrieve next player item: $e")
+                                    Timber.e(e, "Failed to retrieve next player item")
                                     null
                                 }
                         } else {
@@ -239,19 +259,19 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                     forceTranscoding = true,
                     preferredMediaSourceId = currentItem.mediaSourceId,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Timber.e(e, "Failed to reload item %s for forced transcoding", currentItem.itemId)
                 return null
             }
-        if (!reloaded.isTranscoding) {
+        if (!reloaded.isTranscoding || reloaded.mediaSourceUri.isBlank()) {
             Timber.w(
                 "Forced transcode reload for item %s did not return a transcoding stream",
                 currentItem.itemId,
             )
             return null
         }
-        cachedPlayerItems[reloaded.itemId] = reloaded
-        loadedItemIds.add(reloaded.itemId)
         return reloaded
     }
 
@@ -272,6 +292,9 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                 allowTranscoding = true,
                 forceTranscoding = forceTranscoding,
             )
+        if (mediaSources.isEmpty()) {
+            throw IllegalStateException("No media sources available for item $id")
+        }
         val mediaSource =
             when {
                 forceTranscoding -> {
@@ -282,13 +305,13 @@ class PlaylistManager @Inject internal constructor(private val repository: Jelly
                         ?: remoteSources.firstOrNull { it.isTranscoding }
                         ?: remoteSources.firstOrNull { it.id == preferredMediaSourceId }
                         ?: remoteSources.firstOrNull()
-                        ?: mediaSources[0]
+                        ?: mediaSources.first()
                 }
                 mediaSourceIndex == null -> {
                     mediaSources.firstOrNull { it.type == FindroidSourceType.LOCAL }
-                        ?: mediaSources[0]
+                        ?: mediaSources.first()
                 }
-                else -> mediaSources[mediaSourceIndex]
+                else -> mediaSources.getOrElse(mediaSourceIndex) { mediaSources.first() }
             }
         val externalSubtitles =
             mediaSource.mediaStreams

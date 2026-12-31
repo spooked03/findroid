@@ -381,7 +381,9 @@ class JellyfinRepositoryImpl(
                 )
             },
         )
-        sources.addAll(database.getSources(itemId).map { it.toFindroidSource(database) })
+        if (!forceTranscoding) {
+            sources.addAll(database.getSources(itemId).map { it.toFindroidSource(database) })
+        }
         sources
     }
 

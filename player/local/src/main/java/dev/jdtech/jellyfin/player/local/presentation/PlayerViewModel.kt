@@ -430,6 +430,7 @@ constructor(
         endOfItemJob?.cancel()
         subtitleDeferFallbackJob?.cancel()
         errorFallbackJob?.cancel()
+        transcodeFallbackAttemptedItemIds.clear()
         _uiState.update { it.copy(currentTrickplay = null) }
         playWhenReady = false
         playbackPosition = 0L
@@ -741,20 +742,26 @@ constructor(
                 error.errorCodeName,
                 activeBackend,
             )
-        if (!isDecoderPlaybackError(error)) return
+        if (!isRecoverableWithForcedTranscoding(error)) return
         val currentPlayer = _player.value ?: return
         val currentItem = getCurrentPlayerItem(currentPlayer) ?: return
-        if (currentItem.isTranscoding || !currentItem.hasServerDefaults) return
+        if (!currentItem.hasServerDefaults) return
         if (!transcodeFallbackAttemptedItemIds.add(currentItem.itemId)) return
 
         val resumePosition =
-            currentPlayer.currentPosition.coerceAtLeast(0L).takeIf { it > 0L }
-                ?: currentItem.playbackPosition.coerceAtLeast(0L)
+            if (currentPlayer.duration != C.TIME_UNSET && currentPlayer.duration > 0L) {
+                currentPlayer.currentPosition.coerceAtLeast(0L)
+            } else {
+                currentPlayer.currentPosition.coerceAtLeast(0L).takeIf { it > 0L }
+                    ?: currentItem.playbackPosition.coerceAtLeast(0L)
+            }
         Timber.tag("PlayerError")
             .w(
-                "Hardware/MediaCodec decoder failed for item=%s (%s); retrying with forced server transcoding at %dms",
+                "Playback error (%s) for item=%s (%s, wasTranscoding=%s); retrying with forced server transcoding at %dms",
+                error.errorCodeName,
                 currentItem.itemId,
                 currentItem.name,
+                currentItem.isTranscoding,
                 resumePosition,
             )
 
@@ -764,19 +771,28 @@ constructor(
             stopPlaybackSessionAsync(previousSession)
         }
 
+        transitionJob?.cancel()
+        endOfItemJob?.cancel()
+        subtitleDeferFallbackJob?.cancel()
         errorFallbackJob?.cancel()
         errorFallbackJob = viewModelScope.launch {
             val transcodedItem =
                 playlistManager.reloadItemForForcedTranscoding(currentItem, resumePosition)
                     ?: return@launch
-            if (_player.value !== currentPlayer) return@launch
+            if (
+                _player.value !== currentPlayer ||
+                    currentPlayer.currentMediaItem?.mediaId != currentItem.itemId.toString()
+            ) {
+                return@launch
+            }
 
             val targetPlayer = ensurePlayerForItem(transcodedItem)
-            playlistManager.resetLoadedItems(transcodedItem)
+            playlistManager.resetLoadedItems(transcodedItem, isForcedTranscode = true)
             items = mutableListOf(transcodedItem)
             currentMediaItemIndex = 0
             trackResolutionState = null
             clearTrackSelectionOverrides(targetPlayer)
+            errorFallbackJob = null
             targetPlayer.setMediaItems(
                 listOf(transcodedItem.toMediaItem()),
                 0,
@@ -787,13 +803,14 @@ constructor(
         }
     }
 
-    private fun isDecoderPlaybackError(error: PlaybackException): Boolean {
+    private fun isRecoverableWithForcedTranscoding(error: PlaybackException): Boolean {
         return when (error.errorCode) {
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
             PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
             PlaybackException.ERROR_CODE_DECODING_FAILED,
             PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> true
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> true
             else -> false
         }
     }
