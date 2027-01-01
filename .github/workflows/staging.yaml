@@ -77,12 +77,43 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/staging.jks"
 
-      - name: Upload artifact phone-libre-arm64-v8a-staging.apk
+      - name: Prepare staging release
+        id: release_meta
+        if: steps.check_secrets.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          APP_NAME="$(sed -n 's/.*const val APP_NAME = "\([^"]*\)".*/\1/p' buildSrc/src/main/kotlin/Versions.kt | head -n 1)"
+          APP_NAME="${APP_NAME:-0.0.0}"
+          PREFIX="staging-${APP_NAME}."
+          LAST_NUM="$(
+            git ls-remote --tags --refs origin "refs/tags/${PREFIX}*" \
+              | awk -v p="refs/tags/${PREFIX}" '
+                  index($2, p) == 1 {
+                    n = substr($2, length(p) + 1)
+                    if (n ~ /^[0-9]+$/ && n + 0 > max) max = n + 0
+                  }
+                  END { print max + 0 }
+                '
+          )"
+          NEXT_NUM=$((LAST_NUM + 1))
+          VERSION="${APP_NAME}.${NEXT_NUM}"
+          TAG="staging-${VERSION}"
+          APK_NAME="findroid-${VERSION}-staging-arm64-v8a.apk"
+          APK_PATH="./app/phone/build/outputs/apk/libre/staging/${APK_NAME}"
+          cp "./app/phone/build/outputs/apk/libre/staging/phone-libre-arm64-v8a-staging.apk" "$APK_PATH"
+          {
+            echo "version=${VERSION}"
+            echo "tag=${TAG}"
+            echo "apk_name=${APK_NAME}"
+            echo "apk_path=${APK_PATH}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload staging APK artifact
         if: steps.check_secrets.outputs.configured == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: phone-libre-arm64-v8a-staging.apk
-          path: ./app/phone/build/outputs/apk/libre/staging/phone-libre-arm64-v8a-staging.apk
+          name: ${{ steps.release_meta.outputs.apk_name }}
+          path: ${{ steps.release_meta.outputs.apk_path }}
           retention-days: 14
           if-no-files-found: error
 
@@ -91,17 +122,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.release_meta.outputs.version }}
+          TAG: ${{ steps.release_meta.outputs.tag }}
+          APK: ${{ steps.release_meta.outputs.apk_path }}
         run: |
-          APP_NAME="$(sed -n 's/.*const val APP_NAME = "\([^"]*\)".*/\1/p' buildSrc/src/main/kotlin/Versions.kt | head -n 1)"
-          printf -v RUN_NUM '%04d' "${{ github.run_number }}"
-          TAG="v${APP_NAME:-0.0.0}-staging.b${RUN_NUM}"
-          APK="./app/phone/build/outputs/apk/libre/staging/phone-libre-arm64-v8a-staging.apk"
+          set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" --clobber "$APK"
           else
             gh release create "$TAG" \
               --target "${{ github.sha }}" \
-              --title "Findroid $TAG" \
+              --title "Findroid Staging $VERSION" \
               --prerelease \
               --generate-notes \
               "$APK"
